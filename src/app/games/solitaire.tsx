@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { GameBackground } from '../../components/GameBackground';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -151,7 +152,7 @@ function createArenaPanResponder() {
 export default function SolitaireScreen() {
   const router = useRouter();
   const { width: winW, height: winH } = useWindowDimensions();
-  const { t, isRTL, language } = useLanguage();
+  const { t, isRTL } = useLanguage();
   const {
     state: playerState,
     solitaireSkin,
@@ -182,6 +183,7 @@ export default function SolitaireScreen() {
   // 60fps Free-Drag & Spring-Return state
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [hoveredTarget, setHoveredTarget] = useState<DropTarget | null>(null);
+  const hoveredKeyRef = useRef<string | null>(null);
   const [dragXY] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
   const [dragScale] = useState(() => new Animated.Value(1));
   const [arenaResponder] = useState(() => createArenaPanResponder());
@@ -233,18 +235,10 @@ export default function SolitaireScreen() {
         if (completedSuitIdx !== -1) {
           const suit = next.foundations[completedSuitIdx][0].suit;
           triggerHaptic('success');
-          triggerDopamine(
-            language === 'ar'
-              ? `اكتملت المجموعة ${SUIT_SYMBOLS[suit]}!`
-              : `Suit Complete ${SUIT_SYMBOLS[suit]}!`,
-            solitaireSkin.accent
-          );
+          triggerDopamine(`${t('solitaireSuitComplete')} ${SUIT_SYMBOLS[suit]}!`, solitaireSkin.accent);
         } else if (foundationStreakRef.current === 3) {
           triggerHaptic('medium');
-          triggerDopamine(
-            language === 'ar' ? 'سلسلة رائعة! 🔥' : 'Nice Streak! 🔥',
-            COLORS.gold
-          );
+          triggerDopamine(t('solitaireNiceStreak'), COLORS.gold);
         }
       } else {
         foundationStreakRef.current = 0;
@@ -264,7 +258,7 @@ export default function SolitaireScreen() {
       }
     },
     [
-      language,
+      t,
       recordGameCompleted,
       recordGameWin,
       seconds,
@@ -747,11 +741,24 @@ export default function SolitaireScreen() {
         // Pure free movement: the card follows the finger ANYWHERE on screen.
         // No legality checks, no snapping, no returning until the player lets go.
         dragXY.setValue({ x: drag.originX + dx, y: drag.originY + dy });
+
+        // Highlight the legal slot the card would land in if released here
+        const target = findBestDropTarget(
+          drag.originX + dx + layout.cardW / 2,
+          drag.originY + dy + layout.cardH / 2,
+          drag
+        );
+        const key = target ? `${target.type}:${target.index}` : null;
+        if (key !== hoveredKeyRef.current) {
+          hoveredKeyRef.current = key;
+          setHoveredTarget(target);
+        }
       },
 
       onEndDrag: (dx: number, dy: number) => {
         const drag = activeDragRef.current;
         if (!drag || returningRef.current) return;
+        hoveredKeyRef.current = null;
         setHoveredTarget(null);
 
         const dropCenterX = drag.originX + dx + layout.cardW / 2;
@@ -857,7 +864,7 @@ export default function SolitaireScreen() {
   ]);
 
   const handleUndo = () => {
-    if (history.length === 0 || autoCompleting) return;
+    if (history.length === 0 || autoCompleting || won) return;
     const prev = history[history.length - 1];
     setGame(prev);
     setHistory((h) => h.slice(0, -1));
@@ -917,6 +924,7 @@ export default function SolitaireScreen() {
       style={[styles.safe, { backgroundColor: solitaireSkin.tableBg }]}
       edges={['left', 'right', 'top', 'bottom']}
     >
+      <GameBackground game="solitaire" accent={solitaireSkin.accent} detail={solitaireSkin.slotBorder} baseColor={solitaireSkin.tableBg} />
       {/* Compact Responsive HUD (Never overflows in portrait or landscape) */}
       <View style={[styles.hud, isRTL && styles.rowReverse]}>
         <View style={[styles.hudGroup, isRTL && styles.rowReverse]}>
@@ -979,8 +987,8 @@ export default function SolitaireScreen() {
 
           <Pressable
             onPress={handleUndo}
-            disabled={history.length === 0}
-            style={[styles.hudIconBtn, history.length === 0 && { opacity: 0.4 }]}
+            disabled={history.length === 0 || won}
+            style={[styles.hudIconBtn, (history.length === 0 || won) && { opacity: 0.4 }]}
           >
             <Ionicons name="arrow-undo" size={16} color={COLORS.text} />
           </Pressable>

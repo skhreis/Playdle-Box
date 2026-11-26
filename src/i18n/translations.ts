@@ -203,6 +203,14 @@ export const TRANSLATIONS = {
     acceptPersonalized: 'Allow Personalized Ads',
     useNonPersonalized: 'Use Non-Personalized Ads',
     betterAdsBadge: 'Google Play Better Ads Compliant',
+    // Celebration messages
+    sudokuBoxCleared: '3×3 Box Cleared! 🎯',
+    sudokuRowComplete: 'Row Complete! ✨',
+    sudokuColComplete: 'Column Complete! ✨',
+    solitaireSuitComplete: 'Suit Complete',
+    solitaireNiceStreak: 'Nice Streak! 🔥',
+    crosswordWordNice: 'Nice!',
+    heartsDumpedQueen: 'Dumped Q♠! 🎯',
   },
   ar: {
     appName: 'بلاي بوكس',
@@ -406,6 +414,14 @@ export const TRANSLATIONS = {
     acceptPersonalized: 'السماح بالإعلانات المخصصة',
     useNonPersonalized: 'استخدام إعلانات غير مخصصة',
     betterAdsBadge: 'متوافق مع سياسة Google Play للإعلانات',
+    // Celebration messages
+    sudokuBoxCleared: 'اكتمل المربع 3×3! 🎯',
+    sudokuRowComplete: 'اكتمل الصف! ✨',
+    sudokuColComplete: 'اكتمل العمود! ✨',
+    solitaireSuitComplete: 'اكتملت المجموعة',
+    solitaireNiceStreak: 'سلسلة رائعة! 🔥',
+    crosswordWordNice: 'رائع!',
+    heartsDumpedQueen: 'تخلصت من Q♠! 🎯',
   },
 } as const;
 

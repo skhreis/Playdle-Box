@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { GameBackground } from '../../components/GameBackground';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useLanguage } from '../../context/LanguageContext';
@@ -31,11 +32,21 @@ import {
 } from '../../games/hearts/engine';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
+/** The player wins only with the single lowest total; a shared lowest score is not a win. */
+function didUserWinMatch(totalScores: number[]): boolean {
+  return totalScores.slice(1).every((s) => totalScores[0] < s);
+}
+
+function heartsMatchCoins(won: boolean, targetScore: 50 | 100): number {
+  if (!won) return 15;
+  return targetScore === 100 ? 85 : 55;
+}
+
 export default function HeartsScreen() {
   const router = useRouter();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const { t, isRTL, language } = useLanguage();
+  const { t, isRTL } = useLanguage();
   const {
     heartsSkin,
     recordGameStart,
@@ -43,6 +54,7 @@ export default function HeartsScreen() {
     consumeHint,
     claimHintAdReward,
     triggerHaptic,
+    addCoins,
   } = usePlayer();
   const { recordGameCompleted, maybeShowInterstitial, showRewardedAd } = useAds();
 
@@ -89,7 +101,7 @@ export default function HeartsScreen() {
             triggerHaptic('success');
             setDopamine((prev) => ({
               id: (prev?.id ?? 0) + 1,
-              label: language === 'ar' ? 'تخلصت من Q♠! 🎯' : 'Dumped Q♠! 🎯',
+              label: t('heartsDumpedQueen'),
               color: heartsSkin.accent,
             }));
           }, 80)
@@ -103,25 +115,34 @@ export default function HeartsScreen() {
         clearTimeout(id);
       };
     }
-  }, [game, heartsSkin.accent, language, triggerHaptic]);
+  }, [game, heartsSkin.accent, t, triggerHaptic]);
 
   // Record match completion once
   useEffect(() => {
     if (game.phase === 'match_end' && !matchRecordedRef.current) {
       matchRecordedRef.current = true;
-      const minScore = Math.min(...game.totalScores);
-      const userWon = game.totalScores[0] === minScore;
-      if (userWon) {
+      if (didUserWinMatch(game.totalScores)) {
         triggerHaptic('success');
         recordGameWin('hearts', {
           score: Math.max(10, 100 - game.totalScores[0]),
-          coins: targetScore === 100 ? 85 : 55,
+          coins: heartsMatchCoins(true, targetScore),
           xp: 55,
         });
+      } else {
+        // Consolation coins shown on the match-over screen
+        addCoins(heartsMatchCoins(false, targetScore));
       }
       recordGameCompleted();
     }
-  }, [game.phase, game.totalScores, recordGameCompleted, recordGameWin, targetScore, triggerHaptic]);
+  }, [
+    addCoins,
+    game.phase,
+    game.totalScores,
+    recordGameCompleted,
+    recordGameWin,
+    targetScore,
+    triggerHaptic,
+  ]);
 
   const startNewMatch = (nextTarget: 50 | 100 = targetScore) => {
     setTargetScore(nextTarget);
@@ -211,7 +232,7 @@ export default function HeartsScreen() {
           : t('holdHand');
 
   const minScore = Math.min(...game.totalScores);
-  const userWonMatch = game.totalScores[0] === minScore;
+  const userWonMatch = didUserWinMatch(game.totalScores);
   const isDarkSkin = heartsSkin.id === 'hrt_crimson' || heartsSkin.id === 'hrt_vip';
 
   const trickCardW = isLandscape ? 42 : 50;
@@ -224,6 +245,7 @@ export default function HeartsScreen() {
       style={[styles.safe, { backgroundColor: heartsSkin.tableBg }]}
       edges={['top', 'bottom', 'left', 'right']}
     >
+      <GameBackground game="hearts" accent={heartsSkin.accent} detail={heartsSkin.accentDark} baseColor={heartsSkin.tableBg} />
       <GameHeader
         title={t('hearts')}
         accentColor={heartsSkin.accent}
@@ -538,7 +560,7 @@ export default function HeartsScreen() {
         visible={game.phase === 'match_end'}
         title={userWonMatch ? t('winTitle') : t('matchOver')}
         subtitle={userWonMatch ? t('youWonMatch') : t('aiWonMatch')}
-        coinsEarned={userWonMatch ? (targetScore === 100 ? 85 : 55) : 15}
+        coinsEarned={heartsMatchCoins(userWonMatch, targetScore)}
         accentColors={heartsSkin.gradient}
         stats={[
           { label: t('you'), value: String(game.totalScores[0]) },
@@ -570,7 +592,6 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
     ...SHADOWS.soft,
   },
-  modePillActive: { backgroundColor: COLORS.games.hearts.primary },
   modeText: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
   modeTextActive: { color: '#FFFFFF', fontWeight: '800' },
   brokenPill: {

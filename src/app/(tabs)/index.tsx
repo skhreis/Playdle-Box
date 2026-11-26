@@ -457,14 +457,6 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 6,
   },
-  gameIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: RADIUS.md,
-    backgroundColor: 'rgba(255,255,255,0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   tagPill: {
     backgroundColor: 'rgba(255,255,255,0.22)',
     paddingHorizontal: 8,

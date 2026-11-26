@@ -279,12 +279,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'transparent',
   },
-  langOptionActive: {
-    backgroundColor: COLORS.primaryLight,
-    borderColor: COLORS.primary,
-  },
   langText: { fontSize: 15, fontWeight: '700', color: COLORS.textSecondary },
-  langTextActive: { color: COLORS.primary, fontWeight: '800' },
 
   adHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   adGrid: { flexDirection: 'row', gap: 8, marginTop: 4 },

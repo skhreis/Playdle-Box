@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { GameBackground } from '../../components/GameBackground';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useLanguage } from '../../context/LanguageContext';
@@ -31,11 +32,18 @@ interface UndoEntry {
 
 const DIFFICULTIES: SudokuDifficulty[] = ['easy', 'medium', 'hard', 'expert'];
 
+const SUDOKU_REWARD_COINS: Record<SudokuDifficulty, number> = {
+  easy: 45,
+  medium: 55,
+  hard: 70,
+  expert: 90,
+};
+
 export default function SudokuScreen() {
   const router = useRouter();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const { t, isRTL, language } = useLanguage();
+  const { t, isRTL } = useLanguage();
   const {
     sudokuSkin,
     recordGameStart,
@@ -132,16 +140,10 @@ export default function SudokuScreen() {
       if (boxDone || rowDone || colDone) {
         triggerHaptic('success');
         const label = boxDone
-          ? language === 'ar'
-            ? 'اكتمل المربع 3×3! 🎯'
-            : '3×3 Box Cleared! 🎯'
+          ? t('sudokuBoxCleared')
           : rowDone
-            ? language === 'ar'
-              ? 'اكتمل الصف! ✨'
-              : 'Row Complete! ✨'
-            : language === 'ar'
-              ? 'اكتمل العمود! ✨'
-              : 'Column Complete! ✨';
+            ? t('sudokuRowComplete')
+            : t('sudokuColComplete');
         setDopamine((prev) => ({
           id: (prev?.id ?? 0) + 1,
           label,
@@ -153,20 +155,22 @@ export default function SudokuScreen() {
     if (!allSolved) return false;
     setWon(true);
     triggerHaptic('success');
-    const rewardCoins =
-      difficulty === 'expert' ? 90 : difficulty === 'hard' ? 70 : difficulty === 'medium' ? 55 : 45;
     recordGameWin('sudoku', {
       timeSec: seconds,
-      coins: rewardCoins,
+      coins: SUDOKU_REWARD_COINS[difficulty],
       xp: 50,
     });
     recordGameCompleted();
     return true;
   };
 
+  // Given cells and correctly filled cells are locked
+  const isLockedCell = (idx: number) =>
+    puzzleData.puzzle[idx] !== 0 || board[idx] === puzzleData.solution[idx];
+
   const handleNumberPress = (num: number) => {
     if (selected === null || won || lost) return;
-    if (puzzleData.puzzle[selected] !== 0) return;
+    if (isLockedCell(selected)) return;
 
     setHistory((h) => [
       ...h.slice(-20),
@@ -214,7 +218,7 @@ export default function SudokuScreen() {
 
   const handleErase = () => {
     if (selected === null || won || lost) return;
-    if (puzzleData.puzzle[selected] !== 0) return;
+    if (isLockedCell(selected)) return;
     setHistory((h) => [
       ...h.slice(-20),
       { board: [...board], notes: notes.map((n) => [...n]) },
@@ -241,12 +245,10 @@ export default function SudokuScreen() {
     if (ok) {
       setMaxMistakes((m) => m + 2);
       setLost(false);
-      // Clear wrong entry on selected cell if any
-      if (selected !== null && board[selected] !== puzzleData.solution[selected]) {
-        const nextBoard = [...board];
-        nextBoard[selected] = 0;
-        setBoard(nextBoard);
-      }
+      // Clear every wrong entry on the board
+      setBoard((prev) =>
+        prev.map((v, i) => (v !== 0 && v !== puzzleData.solution[i] ? 0 : v))
+      );
       triggerHaptic('success');
     }
   };
@@ -272,7 +274,7 @@ export default function SudokuScreen() {
   const isDarkSkin = sudokuSkin.id === 'sud_obsidian';
 
   const gridElement = (
-    <View style={[styles.gridOuter, isLandscape && { flex: 0 }]}>
+    <View style={isLandscape ? styles.gridOuterLandscape : styles.gridOuter}>
       <View
         style={[
           styles.grid,
@@ -353,163 +355,120 @@ export default function SudokuScreen() {
     </View>
   );
 
-  const controlsElement = (
-    <View style={isLandscape ? styles.landscapeSide : undefined}>
-      {/* Difficulty Selector */}
-      <View style={[styles.diffRow, isLandscape && { paddingHorizontal: 0 }]}>
-        {DIFFICULTIES.map((d) => (
-          <Pressable
-            key={d}
-            onPress={() => {
-              triggerHaptic('light');
-              startNew(d);
-            }}
-            style={[
-              styles.diffPill,
-              difficulty === d && { backgroundColor: sudokuSkin.accent },
-            ]}
-          >
-            <Text style={[styles.diffText, difficulty === d && styles.diffTextActive]}>
-              {t(d)}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+  const iconSize = isLandscape ? 18 : 20;
 
-      {/* Status Bar */}
-      <View
-        style={[
-          styles.statusRow,
-          isRTL && styles.rowReverse,
-          isLandscape && { paddingHorizontal: 4 },
+  const difficultyRow = (
+    <View style={[styles.diffRow, isLandscape && { paddingHorizontal: 0 }]}>
+      {DIFFICULTIES.map((d) => (
+        <Pressable
+          key={d}
+          onPress={() => {
+            triggerHaptic('light');
+            startNew(d);
+          }}
+          style={[styles.diffPill, difficulty === d && { backgroundColor: sudokuSkin.accent }]}
+        >
+          <Text style={[styles.diffText, difficulty === d && styles.diffTextActive]}>{t(d)}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+
+  const statusRow = (
+    <View
+      style={[styles.statusRow, isRTL && styles.rowReverse, isLandscape && { paddingHorizontal: 4 }]}
+    >
+      <View style={styles.statusItem}>
+        <Ionicons
+          name="time-outline"
+          size={15}
+          color={isDarkSkin ? '#CBD5E1' : COLORS.textSecondary}
+        />
+        <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
+          {formatTime(seconds)}
+        </Text>
+      </View>
+      <View style={styles.statusItem}>
+        <Ionicons
+          name="heart"
+          size={15}
+          color={mistakes >= maxMistakes - 1 ? COLORS.danger : COLORS.games.hearts.primary}
+        />
+        <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
+          {t('mistakes')}: {mistakes}/{maxMistakes}
+        </Text>
+      </View>
+    </View>
+  );
+
+  const toolsRow = (
+    <View style={[styles.toolsRow, isLandscape && { paddingHorizontal: 0, marginVertical: 6 }]}>
+      <Pressable
+        onPress={handleUndo}
+        disabled={history.length === 0}
+        style={[styles.toolBtn, history.length === 0 && { opacity: 0.4 }]}
+      >
+        <Ionicons name="arrow-undo" size={iconSize} color={COLORS.text} />
+        <Text style={styles.toolLabel}>{t('undo')}</Text>
+      </Pressable>
+
+      <Pressable onPress={handleErase} style={styles.toolBtn}>
+        <Ionicons name="backspace-outline" size={iconSize} color={COLORS.text} />
+        <Text style={styles.toolLabel}>{t('erase')}</Text>
+      </Pressable>
+
+      <Pressable
+        onPress={() => {
+          setNotesMode((m) => !m);
+          triggerHaptic('light');
+        }}
+        style={[styles.toolBtn, notesMode && styles.toolBtnActive]}
+      >
+        <Ionicons name="pencil" size={iconSize} color={notesMode ? COLORS.primary : COLORS.text} />
+        <Text style={[styles.toolLabel, notesMode && { color: COLORS.primary }]}>
+          {notesMode ? t('notesOn') : t('notesOff')}
+        </Text>
+      </Pressable>
+    </View>
+  );
+
+  const renderNumButton = (n: number) => {
+    const left = remainingCounts[n];
+    const done = left === 0;
+    return (
+      <Pressable
+        key={n}
+        onPress={() => handleNumberPress(n)}
+        style={({ pressed }) => [
+          styles.numBtn,
+          isLandscape && styles.numBtnLandscape,
+          done && styles.numBtnDone,
+          pressed && { transform: [{ scale: 0.94 }] },
         ]}
       >
-        <View style={styles.statusItem}>
-          <Ionicons
-            name="time-outline"
-            size={15}
-            color={isDarkSkin ? '#CBD5E1' : COLORS.textSecondary}
-          />
-          <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
-            {formatTime(seconds)}
-          </Text>
-        </View>
-        <View style={styles.statusItem}>
-          <Ionicons
-            name="heart"
-            size={15}
-            color={mistakes >= maxMistakes - 1 ? COLORS.danger : COLORS.games.hearts.primary}
-          />
-          <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
-            {t('mistakes')}: {mistakes}/{maxMistakes}
-          </Text>
-        </View>
-      </View>
+        <Text style={[styles.numText, { color: sudokuSkin.accent }, done && styles.numTextDone]}>
+          {n}
+        </Text>
+        <Text style={styles.numCount}>{left}</Text>
+      </Pressable>
+    );
+  };
 
-      {/* Tool Row */}
-      <View style={[styles.toolsRow, isLandscape && { paddingHorizontal: 0, marginVertical: 6 }]}>
-        <Pressable
-          onPress={handleUndo}
-          disabled={history.length === 0}
-          style={[styles.toolBtn, history.length === 0 && { opacity: 0.4 }]}
-        >
-          <Ionicons name="arrow-undo" size={18} color={COLORS.text} />
-          <Text style={styles.toolLabel}>{t('undo')}</Text>
-        </Pressable>
-
-        <Pressable onPress={handleErase} style={styles.toolBtn}>
-          <Ionicons name="backspace-outline" size={18} color={COLORS.text} />
-          <Text style={styles.toolLabel}>{t('erase')}</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => {
-            setNotesMode((m) => !m);
-            triggerHaptic('light');
-          }}
-          style={[styles.toolBtn, notesMode && styles.toolBtnActive]}
-        >
-          <Ionicons
-            name="pencil"
-            size={18}
-            color={notesMode ? COLORS.primary : COLORS.text}
-          />
-          <Text style={[styles.toolLabel, notesMode && { color: COLORS.primary }]}>
-            {notesMode ? t('notesOn') : t('notesOff')}
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Number Pad: 3x3 Grid in Landscape, 1x9 Row in Portrait */}
-      {isLandscape ? (
-        <View style={styles.numGrid3x3}>
-          {[
-            [1, 2, 3],
-            [4, 5, 6],
-            [7, 8, 9],
-          ].map((row, rIdx) => (
-            <View key={rIdx} style={styles.numGridRow}>
-              {row.map((n) => {
-                const left = remainingCounts[n];
-                const done = left === 0;
-                return (
-                  <Pressable
-                    key={n}
-                    onPress={() => handleNumberPress(n)}
-                    style={({ pressed }) => [
-                      styles.numBtn,
-                      styles.numBtnLandscape,
-                      done && styles.numBtnDone,
-                      pressed && { transform: [{ scale: 0.94 }] },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.numText,
-                        { color: sudokuSkin.accent },
-                        done && styles.numTextDone,
-                      ]}
-                    >
-                      {n}
-                    </Text>
-                    <Text style={styles.numCount}>{left}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ))}
+  // Number pad: 3x3 grid in landscape, 1x9 row in portrait
+  const numPad = isLandscape ? (
+    <View style={styles.numGrid3x3}>
+      {[
+        [1, 2, 3],
+        [4, 5, 6],
+        [7, 8, 9],
+      ].map((row, rIdx) => (
+        <View key={rIdx} style={styles.numGridRow}>
+          {row.map(renderNumButton)}
         </View>
-      ) : (
-        <View style={styles.numPad}>
-          {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
-            const left = remainingCounts[n];
-            const done = left === 0;
-            return (
-              <Pressable
-                key={n}
-                onPress={() => handleNumberPress(n)}
-                style={({ pressed }) => [
-                  styles.numBtn,
-                  done && styles.numBtnDone,
-                  pressed && { transform: [{ scale: 0.94 }] },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.numText,
-                    { color: sudokuSkin.accent },
-                    done && styles.numTextDone,
-                  ]}
-                >
-                  {n}
-                </Text>
-                <Text style={styles.numCount}>{left}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
+      ))}
     </View>
+  ) : (
+    <View style={styles.numPad}>{[1, 2, 3, 4, 5, 6, 7, 8, 9].map(renderNumButton)}</View>
   );
 
   return (
@@ -517,6 +476,7 @@ export default function SudokuScreen() {
       style={[styles.safe, { backgroundColor: sudokuSkin.screenBg }]}
       edges={['top', 'bottom', 'left', 'right']}
     >
+      <GameBackground game="sudoku" accent={sudokuSkin.accent} detail={sudokuSkin.gridBorder} baseColor={sudokuSkin.screenBg} />
       <GameHeader
         title={t('sudoku')}
         accentColor={sudokuSkin.accent}
@@ -528,117 +488,21 @@ export default function SudokuScreen() {
       {isLandscape ? (
         <View style={styles.landscapeBody}>
           {gridElement}
-          {controlsElement}
+          <View style={styles.landscapeSide}>
+            {difficultyRow}
+            {statusRow}
+            {toolsRow}
+            {numPad}
+          </View>
         </View>
       ) : (
         <>
-          {/* Portrait: Difficulty & Status above Grid, Tools & Numpad below */}
-          <View style={styles.diffRow}>
-            {DIFFICULTIES.map((d) => (
-              <Pressable
-                key={d}
-                onPress={() => {
-                  triggerHaptic('light');
-                  startNew(d);
-                }}
-                style={[
-                  styles.diffPill,
-                  difficulty === d && { backgroundColor: sudokuSkin.accent },
-                ]}
-              >
-                <Text style={[styles.diffText, difficulty === d && styles.diffTextActive]}>
-                  {t(d)}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <View style={[styles.statusRow, isRTL && styles.rowReverse]}>
-            <View style={styles.statusItem}>
-              <Ionicons
-                name="time-outline"
-                size={15}
-                color={isDarkSkin ? '#CBD5E1' : COLORS.textSecondary}
-              />
-              <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
-                {formatTime(seconds)}
-              </Text>
-            </View>
-            <View style={styles.statusItem}>
-              <Ionicons
-                name="heart"
-                size={15}
-                color={mistakes >= maxMistakes - 1 ? COLORS.danger : COLORS.games.hearts.primary}
-              />
-              <Text style={[styles.statusText, isDarkSkin && { color: '#CBD5E1' }]}>
-                {t('mistakes')}: {mistakes}/{maxMistakes}
-              </Text>
-            </View>
-          </View>
-
+          {/* Portrait: difficulty & status above the grid, tools & number pad below */}
+          {difficultyRow}
+          {statusRow}
           {gridElement}
-
-          <View style={styles.toolsRow}>
-            <Pressable
-              onPress={handleUndo}
-              disabled={history.length === 0}
-              style={[styles.toolBtn, history.length === 0 && { opacity: 0.4 }]}
-            >
-              <Ionicons name="arrow-undo" size={20} color={COLORS.text} />
-              <Text style={styles.toolLabel}>{t('undo')}</Text>
-            </Pressable>
-
-            <Pressable onPress={handleErase} style={styles.toolBtn}>
-              <Ionicons name="backspace-outline" size={20} color={COLORS.text} />
-              <Text style={styles.toolLabel}>{t('erase')}</Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setNotesMode((m) => !m);
-                triggerHaptic('light');
-              }}
-              style={[styles.toolBtn, notesMode && styles.toolBtnActive]}
-            >
-              <Ionicons
-                name="pencil"
-                size={20}
-                color={notesMode ? COLORS.primary : COLORS.text}
-              />
-              <Text style={[styles.toolLabel, notesMode && { color: COLORS.primary }]}>
-                {notesMode ? t('notesOn') : t('notesOff')}
-              </Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.numPad}>
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => {
-              const left = remainingCounts[n];
-              const done = left === 0;
-              return (
-                <Pressable
-                  key={n}
-                  onPress={() => handleNumberPress(n)}
-                  style={({ pressed }) => [
-                    styles.numBtn,
-                    done && styles.numBtnDone,
-                    pressed && { transform: [{ scale: 0.94 }] },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.numText,
-                      { color: sudokuSkin.accent },
-                      done && styles.numTextDone,
-                    ]}
-                  >
-                    {n}
-                  </Text>
-                  <Text style={styles.numCount}>{left}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          {toolsRow}
+          {numPad}
         </>
       )}
 
@@ -669,7 +533,7 @@ export default function SudokuScreen() {
       <VictoryModal
         visible={won}
         title={t('sudokuSolved')}
-        coinsEarned={difficulty === 'expert' ? 90 : difficulty === 'hard' ? 70 : 50}
+        coinsEarned={SUDOKU_REWARD_COINS[difficulty]}
         accentColors={sudokuSkin.gradient}
         stats={[
           { label: t('difficulty'), value: t(difficulty) },
@@ -726,9 +590,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     ...SHADOWS.soft,
   },
-  diffPillActive: {
-    backgroundColor: COLORS.games.sudoku.primary,
-  },
   diffText: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
   diffTextActive: { color: '#FFFFFF', fontWeight: '800' },
 
@@ -742,6 +603,8 @@ const styles = StyleSheet.create({
   statusText: { fontSize: 13, fontWeight: '700', color: COLORS.textSecondary },
 
   gridOuter: { alignItems: 'center', justifyContent: 'center', flex: 1 },
+  // Sized by the grid in landscape (no flex: on web, flex 0 collapses the box to zero width)
+  gridOuterLandscape: { alignItems: 'center', justifyContent: 'center' },
   grid: {
     backgroundColor: COLORS.surface,
     borderWidth: 2,
@@ -759,16 +622,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#FFFFFF',
   },
-  thickRight: { borderRightWidth: 2, borderRightColor: COLORS.text },
-  thickBottom: { borderBottomWidth: 2, borderBottomColor: COLORS.text },
-  peerCell: { backgroundColor: '#F1F5FF' },
-  sameNumCell: { backgroundColor: '#E0E7FF' },
-  selectedCell: { backgroundColor: '#6366F1' },
   wrongCell: { backgroundColor: '#FEE2E2' },
 
   cellText: { fontSize: 20, fontWeight: '800' },
-  givenText: { color: COLORS.text },
-  userText: { color: COLORS.games.sudoku.primary },
   wrongText: { color: COLORS.danger },
   selectedText: { color: '#FFFFFF' },
 
@@ -808,7 +664,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: COLORS.primary,
   },
-  hintTool: { backgroundColor: COLORS.goldLight },
   toolLabel: { fontSize: 11, fontWeight: '700', color: COLORS.text },
 
   numPad: {

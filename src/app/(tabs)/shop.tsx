@@ -736,14 +736,6 @@ const styles = StyleSheet.create({
     ...SHADOWS.card,
   },
   vaultHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  vaultIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: RADIUS.md,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   vaultTitle: { fontSize: 18, fontWeight: '900', color: '#FFFFFF' },
   vaultDesc: { fontSize: 12, color: 'rgba(255,255,255,0.88)', marginTop: 2, lineHeight: 17 },
 
