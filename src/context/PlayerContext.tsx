@@ -20,10 +20,12 @@ import {
   SudokuSkin,
 } from '../data/shopCatalog';
 
+import { ALL_GAME_IDS, AnyGameId } from '../games/registry';
+
 const STORAGE_KEY = 'playbox_player_state_v1';
 export const HINT_AD_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour between hint ad watches
 
-export type GameId = 'solitaire' | 'sudoku' | 'crossword' | 'hearts';
+export type GameId = AnyGameId;
 
 export interface GameStats {
   played: number;
@@ -109,14 +111,14 @@ function createDailyQuests(): DailyQuest[] {
   ];
 }
 
+function createEmptyStats(): Record<GameId, GameStats> {
+  return Object.fromEntries(
+    ALL_GAME_IDS.map((id) => [id, { played: 0, won: 0, bestTimeSec: null, bestScore: null }])
+  ) as Record<GameId, GameStats>;
+}
+
 function createInitialPlayerState(): PlayerState {
   const today = getTodayKey();
-  const emptyStat = (): GameStats => ({
-    played: 0,
-    won: 0,
-    bestTimeSec: null,
-    bestScore: null,
-  });
   return {
     coins: 120,
     xp: 0,
@@ -127,12 +129,7 @@ function createInitialPlayerState(): PlayerState {
     hapticsEnabled: true,
     questsDate: today,
     quests: createDailyQuests(),
-    stats: {
-      solitaire: emptyStat(),
-      sudoku: emptyStat(),
-      crossword: emptyStat(),
-      hearts: emptyStat(),
-    },
+    stats: createEmptyStats(),
     ownedIds: [...DEFAULT_OWNED_IDS],
     equippedThemeId: 'bright_casual',
     equippedSkins: { ...DEFAULT_EQUIPPED_SKINS },
@@ -210,6 +207,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             hints: refreshedHints,
             dailyHintDate: today,
             lastHintAdAt: parsed.lastHintAdAt ?? null,
+            // Saves from before a game existed have no stats entry for it
+            stats: { ...createEmptyStats(), ...(parsed.stats ?? {}) },
             ownedIds: Array.from(new Set([...DEFAULT_OWNED_IDS, ...(parsed.ownedIds ?? [])])),
             equippedSkins: {
               ...DEFAULT_EQUIPPED_SKINS,

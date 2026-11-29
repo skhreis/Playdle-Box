@@ -1,0 +1,436 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { formatTime } from '../../components/GameHeader';
+import { PlayingCard } from '../../components/PlayingCard';
+import type { ArcadeSkin } from '../../data/extraSkins';
+import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useLocalText } from '../../hooks/useLocalText';
+import { usePlayer } from '../../context/PlayerContext';
+import { RADIUS } from '../../theme';
+import { FlightLayer, Flight, nextFlightKey, Point, useFlights } from './CardFx';
+import {
+  canDraw,
+  canRecycle,
+  cardAt,
+  createPyramidGame,
+  draw,
+  hasAnyMove,
+  isAvailable,
+  isExposed,
+  isWon,
+  MAX_PASSES,
+  PYRAMID_ROWS,
+  PYRAMID_SIZE,
+  PyramidState,
+  recycle,
+  removeKing,
+  removePair,
+  slotIndex,
+  slotRowCol,
+  Source,
+} from './engine';
+
+type Text2 = (en: string, ar: string) => string;
+
+function scoreOf(state: PyramidState, won: boolean, seconds: number): number {
+  return state.removed * 5 + (won ? 150 + Math.max(0, 300 - seconds) : 0);
+}
+
+export default function PyramidScreen() {
+  const skin = useArcadeSkin('pyramid');
+  const L = useLocalText();
+  const [roundKey, setRoundKey] = useState(0);
+  const [result, setResult] = useState<ArcadeResult | null>(null);
+  const [game, setGame] = useState<PyramidState>(createPyramidGame);
+  const seconds = useGameTimer(result === null, roundKey);
+  const secondsRef = useRef(0);
+  const roundToken = useRef(0);
+  useEffect(() => {
+    secondsRef.current = seconds;
+  }, [seconds]);
+
+  const newGame = useCallback(() => {
+    roundToken.current += 1;
+    setGame(createPyramidGame());
+    setResult(null);
+    setRoundKey((k) => k + 1);
+  }, []);
+
+  const commit = useCallback(
+    (next: PyramidState) => {
+      setGame(next);
+      const won = isWon(next);
+      if (!won && hasAnyMove(next)) return;
+      const t = secondsRef.current;
+      const left = next.pyramid.filter(Boolean).length;
+      const token = roundToken.current;
+      const outcome: ArcadeResult = {
+        outcome: won ? 'win' : 'loss',
+        title: won ? undefined : L('Out of moves', 'لا توجد حركات'),
+        timeSec: t,
+        score: scoreOf(next, won, t),
+        stats: [
+          { label: L('Time', 'الوقت'), value: formatTime(t) },
+          { label: L('Cleared', 'أزيلت'), value: String(next.removed) },
+          won
+            ? { label: L('Passes', 'الجولات'), value: `${next.pass}/${MAX_PASSES}` }
+            : { label: L('Left', 'متبقية'), value: String(left) },
+        ],
+      };
+      // Let the last card animation finish before the result appears.
+      setTimeout(() => {
+        if (roundToken.current === token) setResult(outcome);
+      }, 450);
+    },
+    [L]
+  );
+
+  const left = game.pyramid.filter(Boolean).length;
+
+  return (
+    <ArcadeShell
+      game="pyramid"
+      roundKey={roundKey}
+      onNewGame={newGame}
+      result={result}
+      hud={
+        <>
+          <HudChip skin={skin} icon="time-outline" value={formatTime(seconds)} />
+          <HudChip skin={skin} icon="triangle-outline" label={L('Left', 'متبقية')} value={left} />
+          <HudChip
+            skin={skin}
+            icon="refresh"
+            label={L('Pass', 'الجولة')}
+            value={`${game.pass}/${MAX_PASSES}`}
+          />
+        </>
+      }
+    >
+      {({ width, height, celebrate }) => (
+        <PyramidBoard
+          key={roundKey}
+          game={game}
+          width={width}
+          height={height}
+          skin={skin}
+          disabled={result !== null}
+          onCommit={commit}
+          celebrate={celebrate}
+          L={L}
+        />
+      )}
+    </ArcadeShell>
+  );
+}
+
+/* ---------------------------------- Board ---------------------------------- */
+
+interface Geometry {
+  cw: number;
+  ch: number;
+  step: number;
+  rowStep: number;
+  ox: number;
+  oy: number;
+  stock: Point;
+  waste: Point;
+}
+
+function computeGeometry(W: number, H: number): Geometry {
+  // Pyramid: 7 cards + gaps wide, 4 card heights tall (rows overlap by half).
+  const below = Math.min(W / 7.5, H / 7.4);
+  const side = Math.min(W / 8.95, H / 5.65);
+  const sideMode = side > below;
+  const cw = Math.max(20, Math.floor(Math.min(sideMode ? side : below, 96)));
+  const ch = Math.round(cw * 1.4);
+  const g = Math.max(2, Math.round(cw * 0.08));
+  const step = cw + g;
+  const rowStep = Math.round(ch * 0.5);
+  const pyrW = 7 * cw + 6 * g;
+  const pyrH = ch + 6 * rowStep;
+  if (sideMode) {
+    const gap = Math.round(cw * 0.4);
+    const totalW = pyrW + gap + cw;
+    const ox = Math.round((W - totalW) / 2);
+    const oy = Math.round((H - pyrH) / 2);
+    const cx = ox + pyrW + gap + cw / 2;
+    return {
+      cw,
+      ch,
+      step,
+      rowStep,
+      ox,
+      oy,
+      stock: { x: cx, y: H / 2 - ch * 0.62 },
+      waste: { x: cx, y: H / 2 + ch * 0.62 },
+    };
+  }
+  const gap = Math.round(ch * 0.25);
+  const totalH = pyrH + gap + ch;
+  const ox = Math.round((W - pyrW) / 2);
+  const oy = Math.round((H - totalH) / 2);
+  const y = oy + pyrH + gap + ch / 2;
+  return {
+    cw,
+    ch,
+    step,
+    rowStep,
+    ox,
+    oy,
+    stock: { x: W / 2 - cw * 0.65, y },
+    waste: { x: W / 2 + cw * 0.65, y },
+  };
+}
+
+function slotCenter(geo: Geometry, index: number): Point {
+  const { row, col } = slotRowCol(index);
+  return {
+    x: geo.ox + ((PYRAMID_ROWS - 1 - row) / 2 + col) * geo.step + geo.cw / 2,
+    y: geo.oy + row * geo.rowStep + geo.ch / 2,
+  };
+}
+
+function sameSource(a: Source, b: Source): boolean {
+  if (a.kind === 'waste' || b.kind === 'waste') return a.kind === b.kind;
+  return a.index === b.index;
+}
+
+function rowCleared(state: PyramidState, row: number): boolean {
+  for (let c = 0; c <= row; c++) if (state.pyramid[slotIndex(row, c)]) return false;
+  return true;
+}
+
+interface BoardProps {
+  game: PyramidState;
+  width: number;
+  height: number;
+  skin: ArcadeSkin;
+  disabled: boolean;
+  onCommit: (next: PyramidState) => void;
+  celebrate: (label: string, color?: string) => void;
+  L: Text2;
+}
+
+const PyramidBoard = React.memo(function PyramidBoard({
+  game,
+  width,
+  height,
+  skin,
+  disabled,
+  onCommit,
+  celebrate,
+  L,
+}: BoardProps) {
+  const { triggerHaptic } = usePlayer();
+  const geo = useMemo(() => computeGeometry(width, height), [width, height]);
+  const [selected, setSelected] = useState<Source | null>(null);
+  const { flights, add, finish } = useFlights();
+
+  const centerOf = useCallback(
+    (src: Source): Point => (src.kind === 'waste' ? geo.waste : slotCenter(geo, src.index)),
+    [geo]
+  );
+
+  const popAll = (srcs: Source[]) => {
+    const list: Flight[] = [];
+    for (const s of srcs) {
+      const card = cardAt(game, s);
+      if (card) list.push({ key: nextFlightKey('pop'), card, from: centerOf(s), mode: 'pop' });
+    }
+    add(list);
+  };
+
+  const afterRemoval = (next: PyramidState) => {
+    for (let r = 0; r < PYRAMID_ROWS - 1; r++) {
+      if (!rowCleared(game, r) && rowCleared(next, r) && !isWon(next)) {
+        celebrate(L('Row cleared!', 'صف مكتمل!'));
+        break;
+      }
+    }
+    if (isWon(next)) celebrate(L('Pyramid cleared!', 'الهرم مكتمل!'), skin.success);
+    onCommit(next);
+  };
+
+  const tap = (src: Source) => {
+    if (disabled || !isAvailable(game, src)) return;
+    const card = cardAt(game, src)!;
+    if (card.rank === 13) {
+      const next = removeKing(game, src);
+      if (!next) return;
+      triggerHaptic('medium');
+      popAll([src]);
+      setSelected(null);
+      afterRemoval(next);
+      return;
+    }
+    if (!selected) {
+      triggerHaptic('light');
+      setSelected(src);
+      return;
+    }
+    if (sameSource(selected, src)) {
+      setSelected(null);
+      return;
+    }
+    const next = removePair(game, selected, src);
+    if (next) {
+      triggerHaptic('medium');
+      popAll([selected, src]);
+      setSelected(null);
+      afterRemoval(next);
+    } else {
+      triggerHaptic('light');
+      setSelected(src);
+    }
+  };
+
+  const tapStock = () => {
+    if (disabled) return;
+    if (canDraw(game)) {
+      const card = game.stock[game.stock.length - 1];
+      add({ key: nextFlightKey('draw'), card: { ...card, faceUp: true }, from: geo.stock, to: geo.waste, mode: 'fly' });
+      if (selected?.kind === 'waste') setSelected(null);
+      triggerHaptic('light');
+      onCommit(draw(game));
+    } else if (canRecycle(game)) {
+      const card = game.waste[game.waste.length - 1];
+      add({ key: nextFlightKey('recycle'), card: { ...card, faceUp: false }, from: geo.waste, to: geo.stock, mode: 'fly' });
+      if (selected?.kind === 'waste') setSelected(null);
+      triggerHaptic('medium');
+      onCommit(recycle(game));
+    }
+  };
+
+  const flyingIds = new Set(flights.filter((f) => f.mode === 'fly').map((f) => f.card.id));
+  let wasteTop: { card: (typeof game.waste)[number]; isTop: boolean } | null = null;
+  for (let i = game.waste.length - 1; i >= 0; i--) {
+    if (!flyingIds.has(game.waste[i].id)) {
+      wasteTop = { card: game.waste[i], isTop: i === game.waste.length - 1 };
+      break;
+    }
+  }
+
+  const { cw, ch } = geo;
+  const recyclesLeft = MAX_PASSES - game.pass;
+  const stockEmpty = game.stock.length === 0;
+
+  return (
+    <View style={{ width, height }}>
+      {Array.from({ length: PYRAMID_SIZE }, (_, i) => {
+        const card = game.pyramid[i];
+        if (!card) return null;
+        const c = slotCenter(geo, i);
+        const exposed = isExposed(game.pyramid, i);
+        const isSel = selected?.kind === 'pyramid' && selected.index === i;
+        return (
+          <View
+            key={card.id}
+            style={[styles.abs, { left: c.x - cw / 2, top: c.y - ch / 2, zIndex: slotRowCol(i).row + 1 }]}
+          >
+            <PlayingCard
+              card={card}
+              width={cw}
+              height={ch}
+              selected={isSel}
+              cardBackColors={skin.cardBack}
+              cardBackArt={skin.cardBackArt}
+              onPress={exposed && !disabled ? () => tap({ kind: 'pyramid', index: i }) : undefined}
+            />
+          </View>
+        );
+      })}
+
+      {/* Stock */}
+      <Pressable
+        onPress={tapStock}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={stockEmpty ? L('Recycle stock', 'إعادة تدوير الكومة') : L('Draw a card', 'اسحب ورقة')}
+        style={[styles.abs, { left: geo.stock.x - cw / 2, top: geo.stock.y - ch / 2, width: cw, height: ch }]}
+      >
+        {!stockEmpty ? (
+          <View>
+            <PlayingCard
+              card={game.stock[game.stock.length - 1]}
+              width={cw}
+              height={ch}
+              cardBackColors={skin.cardBack}
+              cardBackArt={skin.cardBackArt}
+            />
+            <View style={[styles.badge, { backgroundColor: skin.accent }]}>
+              <Text style={styles.badgeText}>{game.stock.length}</Text>
+            </View>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.emptySlot,
+              { width: cw, height: ch, borderColor: skin.border, backgroundColor: skin.surfaceAlt },
+            ]}
+          >
+            <Ionicons
+              name={canRecycle(game) ? 'refresh' : 'close'}
+              size={Math.round(cw * 0.42)}
+              color={canRecycle(game) ? skin.accent : skin.textMuted}
+            />
+            <Text style={[styles.slotText, { color: skin.textMuted, fontSize: Math.max(9, Math.round(cw * 0.2)) }]}>
+              {recyclesLeft}
+            </Text>
+          </View>
+        )}
+      </Pressable>
+
+      {/* Waste */}
+      <View style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2 }]}>
+        {wasteTop ? (
+          <PlayingCard
+            card={wasteTop.card}
+            width={cw}
+            height={ch}
+            selected={selected?.kind === 'waste'}
+            cardBackColors={skin.cardBack}
+            cardBackArt={skin.cardBackArt}
+            onPress={wasteTop.isTop && !disabled ? () => tap({ kind: 'waste' }) : undefined}
+          />
+        ) : (
+          <View
+            style={[
+              styles.emptySlot,
+              { width: cw, height: ch, borderColor: skin.border, backgroundColor: skin.surfaceAlt },
+            ]}
+          />
+        )}
+      </View>
+
+      <FlightLayer flights={flights} width={cw} height={ch} skin={skin} onDone={finish} />
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  abs: { position: 'absolute' },
+  emptySlot: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderRadius: RADIUS.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  slotText: { fontWeight: '800', marginTop: 2 },
+  badge: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '900' },
+});

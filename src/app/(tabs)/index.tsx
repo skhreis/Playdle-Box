@@ -1,18 +1,29 @@
 import React from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { Href, useRouter } from 'expo-router';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
 import { AdBanner } from '../../components/AdBanner';
 import { ART_ASSETS } from '../../data/artAssets';
+import { getArcadeSkin } from '../../data/extraSkins';
+import { EXTRA_GAMES, GAME_CATEGORIES } from '../../games/registry';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
   const { t, isRTL, language, toggleLanguage } = useLanguage();
   const {
     state,
@@ -30,6 +41,11 @@ export default function HomeScreen() {
     triggerHaptic,
   } = usePlayer();
   const { showRewardedAd } = useAds();
+
+  // Compact game tiles: 2 per row on narrow phones, more on wide screens
+  const contentWidth = windowWidth - 32;
+  const tileColumns = Math.max(2, Math.min(6, Math.floor(contentWidth / 160)));
+  const tileWidth = Math.floor((contentWidth - (tileColumns - 1) * 10) / tileColumns);
 
   const handleDoubleDailyBonus = async () => {
     const ok = await showRewardedAd('2x Daily Bonus');
@@ -237,6 +253,52 @@ export default function HomeScreen() {
           ))}
         </View>
 
+        {/* More games, by category */}
+        {GAME_CATEGORIES.map((cat) => (
+          <View key={cat.id} style={styles.categoryBlock}>
+            <Text
+              style={[
+                styles.sectionTitle,
+                { color: activeTheme.text },
+                isRTL && styles.textRight,
+              ]}
+            >
+              {language === 'ar' ? cat.nameAr : cat.nameEn}
+            </Text>
+            <View style={[styles.tileGrid, isRTL && styles.rowReverse]}>
+              {EXTRA_GAMES.filter((g) => g.category === cat.id).map((g) => {
+                const skin = getArcadeSkin(g.id, state.equippedSkins[g.id]);
+                return (
+                  <Pressable
+                    key={g.id}
+                    onPress={() => {
+                      triggerHaptic('light');
+                      router.push(g.route as Href);
+                    }}
+                    style={({ pressed }) => [
+                      styles.tileWrap,
+                      { width: tileWidth },
+                      pressed && { transform: [{ scale: 0.96 }] },
+                    ]}
+                  >
+                    <LinearGradient colors={skin.gradient} style={styles.tile}>
+                      <View style={styles.tileIcon}>
+                        <Ionicons name={g.icon} size={22} color="#FFFFFF" />
+                      </View>
+                      <Text style={[styles.tileTitle, isRTL && styles.textRight]} numberOfLines={1}>
+                        {language === 'ar' ? g.nameAr : g.nameEn}
+                      </Text>
+                      <Text style={[styles.tileDesc, isRTL && styles.textRight]} numberOfLines={2}>
+                        {language === 'ar' ? g.descAr : g.descEn}
+                      </Text>
+                    </LinearGradient>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ))}
+
         {/* Daily Quests */}
         <Text
           style={[
@@ -425,6 +487,27 @@ const styles = StyleSheet.create({
   },
   bonus2xText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' },
 
+  categoryBlock: { gap: 10 },
+  tileGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  tileWrap: { borderRadius: RADIUS.md, ...SHADOWS.soft },
+  tile: {
+    borderRadius: RADIUS.md,
+    padding: 12,
+    minHeight: 112,
+    gap: 4,
+    overflow: 'hidden',
+  },
+  tileIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  tileTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  tileDesc: { color: 'rgba(255,255,255,0.85)', fontSize: 11, fontWeight: '600', lineHeight: 14 },
   sectionTitle: { fontSize: 18, fontWeight: '800', color: COLORS.text, marginTop: 2 },
   grid: {
     flexDirection: 'row',

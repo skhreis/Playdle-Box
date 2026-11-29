@@ -12,6 +12,8 @@ import Svg, {
   Stop,
   Text as SvgText,
 } from 'react-native-svg';
+import { MotifBackground } from './MotifBackground';
+import type { ExtraGameId } from '../games/registry';
 
 /**
  * Decorative, non-interactive backdrops for each game mode.
@@ -25,7 +27,7 @@ import Svg, {
 export type GameBackgroundVariant = 'solitaire' | 'sudoku' | 'crossword' | 'hearts';
 
 interface GameBackgroundProps {
-  game: GameBackgroundVariant;
+  game: GameBackgroundVariant | ExtraGameId;
   /** Skin accent color, used for motifs. */
   accent: string;
   /** Secondary skin color (slot border, grid border, black square, accent dark). */
@@ -34,7 +36,7 @@ interface GameBackgroundProps {
   baseColor: string;
 }
 
-function isDarkColor(hex: string): boolean {
+export function isDarkColor(hex: string): boolean {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return false;
   const r = parseInt(clean.slice(0, 2), 16);
@@ -440,6 +442,10 @@ function GameBackgroundBase({ game, accent, detail, baseColor }: GameBackgroundP
       {game === 'sudoku' && <SudokuLayer {...props} />}
       {game === 'crossword' && <CrosswordLayer {...props} />}
       {game === 'hearts' && <HeartsLayer {...props} />}
+      {game !== 'solitaire' &&
+        game !== 'sudoku' &&
+        game !== 'crossword' &&
+        game !== 'hearts' && <MotifBackground game={game} {...props} />}
     </View>
   );
 }

@@ -7,9 +7,11 @@ import { GameId, usePlayer } from '../../context/PlayerContext';
 import { formatTime } from '../../components/GameHeader';
 import { AdBanner } from '../../components/AdBanner';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
+import { getArcadeSkin } from '../../data/extraSkins';
+import { EXTRA_GAMES } from '../../games/registry';
 
 export default function StatsScreen() {
-  const { t, isRTL } = useLanguage();
+  const { t, isRTL, language } = useLanguage();
   const { state, level, activeTheme } = usePlayer();
 
   const totalPlayed = Object.values(state.stats).reduce((s, g) => s + g.played, 0);
@@ -52,6 +54,18 @@ export default function StatsScreen() {
       bg: COLORS.games.hearts.light,
     },
   ];
+
+  // Newer games appear once they have been played, to keep the list focused
+  const extraMeta = EXTRA_GAMES.filter((g) => state.stats[g.id]?.played > 0).map((g) => {
+    const skin = getArcadeSkin(g.id, undefined);
+    return {
+      id: g.id as GameId,
+      title: language === 'ar' ? g.nameAr : g.nameEn,
+      icon: g.icon,
+      color: skin.accent,
+      bg: skin.surfaceAlt,
+    };
+  });
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: activeTheme.bg }]} edges={['top']}>
@@ -100,7 +114,7 @@ export default function StatsScreen() {
         </View>
 
         {/* Per-game Stats */}
-        {gameMeta.map((g) => {
+        {[...gameMeta, ...extraMeta].map((g) => {
           const st = state.stats[g.id];
           const rate = st.played > 0 ? Math.round((st.won / st.played) * 100) : 0;
           return (

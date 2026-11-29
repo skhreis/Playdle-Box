@@ -1,5 +1,6 @@
 import { GameId } from '../context/PlayerContext';
 import { CardBackArtKey } from './artAssets';
+import { DEFAULT_ARCADE_SKIN_IDS } from './extraSkins';
 
 export type AppThemeId = 'bright_casual' | 'warm_sunset' | 'mint_fresh' | 'midnight_dark';
 
@@ -461,6 +462,7 @@ export const DEFAULT_OWNED_IDS = [
   'sud_indigo',
   'cw_amber',
   'hrt_rose',
+  ...Object.values(DEFAULT_ARCADE_SKIN_IDS),
 ];
 
 export const DEFAULT_EQUIPPED_SKINS: Record<GameId, string> = {
@@ -468,6 +470,7 @@ export const DEFAULT_EQUIPPED_SKINS: Record<GameId, string> = {
   sudoku: 'sud_indigo',
   crossword: 'cw_amber',
   hearts: 'hrt_rose',
+  ...DEFAULT_ARCADE_SKIN_IDS,
 };
 
 export interface CoinPack {

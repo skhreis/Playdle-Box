@@ -1,0 +1,118 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Animated, StyleSheet, Text } from 'react-native';
+import { CardData, isRedSuit, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
+import type { CardBackArtKey } from '../../data/artAssets';
+
+interface SlideCardProps {
+  card: CardData;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Where the card appears from when it first mounts (deal / play from a seat). */
+  fromX?: number;
+  fromY?: number;
+  z: number;
+  faceDown?: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  /** Shows a small suit under the rank so overlapped cards stay readable. */
+  showIndexSuit?: boolean;
+  ringColor: string;
+  cardBack: { bg: string; inner: string; border: string };
+  cardBackArt: CardBackArtKey;
+  onPress?: (id: string) => void;
+}
+
+/** A playing card that springs to its (x, y) target whenever it changes. */
+export const SlideCard = React.memo(function SlideCard({
+  card,
+  x,
+  y,
+  w,
+  h,
+  fromX,
+  fromY,
+  z,
+  faceDown = false,
+  selected = false,
+  disabled = false,
+  showIndexSuit = false,
+  ringColor,
+  cardBack,
+  cardBackArt,
+  onPress,
+}: SlideCardProps) {
+  const [pos] = useState(() => new Animated.ValueXY({ x: fromX ?? x, y: fromY ?? y }));
+
+  useEffect(() => {
+    Animated.spring(pos, {
+      toValue: { x, y },
+      friction: 9,
+      tension: 80,
+      useNativeDriver: true,
+    }).start();
+  }, [pos, x, y]);
+
+  const handlePress = useCallback(() => onPress?.(card.id), [card.id, onPress]);
+  const faceCard = faceDown ? { ...card, faceUp: false } : card;
+  const rankSize = Math.max(14, Math.round(w * 0.31));
+
+  return (
+    <Animated.View
+      style={[
+        styles.wrap,
+        { zIndex: z, elevation: z, transform: pos.getTranslateTransform() },
+      ]}
+    >
+      <PlayingCard
+        card={faceCard}
+        width={w}
+        height={h}
+        disabled={disabled}
+        cardBackColors={cardBack}
+        cardBackArt={cardBackArt}
+        onPress={onPress ? handlePress : undefined}
+      />
+      {showIndexSuit && !faceDown && (
+        <Text
+          pointerEvents="none"
+          style={[
+            styles.indexSuit,
+            {
+              top: rankSize + 4,
+              fontSize: Math.round(rankSize * 0.78),
+              lineHeight: Math.round(rankSize * 0.9),
+              color: isRedSuit(card.suit) ? '#E11D48' : '#0F172A',
+              opacity: disabled ? 0.45 : 1,
+            },
+          ]}
+        >
+          {SUIT_SYMBOLS[card.suit]}
+        </Text>
+      )}
+      {selected && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.ring,
+            { borderColor: ringColor, borderRadius: Math.max(6, Math.round(w * 0.14)) },
+          ]}
+        />
+      )}
+    </Animated.View>
+  );
+});
+
+const styles = StyleSheet.create({
+  wrap: { position: 'absolute', left: 0, top: 0 },
+  indexSuit: { position: 'absolute', left: 5 },
+  ring: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    borderWidth: 3,
+  },
+});

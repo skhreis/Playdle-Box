@@ -15,7 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useLanguage } from '../../context/LanguageContext';
 import { GameId, usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
-import { ART_ASSETS } from '../../data/artAssets';
+import { ART_ASSETS, CardBackArtKey } from '../../data/artAssets';
 import {
   APP_THEMES,
   COIN_PACKS,
@@ -28,8 +28,63 @@ import {
   SUDOKU_SKINS,
 } from '../../data/shopCatalog';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
+import { getArcadeSkins } from '../../data/extraSkins';
+import { EXTRA_GAMES, GAME_CATEGORIES, GameCategory, isExtraGame } from '../../games/registry';
 
 type ShopTab = 'skins' | 'themes' | 'coins';
+type ShopGroup = 'classic' | GameCategory;
+
+interface ShopGameFilter {
+  id: GameId;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  group: ShopGroup;
+}
+
+interface ShopSkin {
+  id: string;
+  nameEn: string;
+  nameAr: string;
+  price: number;
+  preview: [string, string, string];
+  cardBackArt?: CardBackArtKey;
+}
+
+const CARD_GAMES = new Set<GameId>([
+  'solitaire',
+  'hearts',
+  ...EXTRA_GAMES.filter((g) => g.category === 'cards').map((g) => g.id),
+]);
+
+/** Skins for one game in a common shape (card games also preview their card back). */
+function getShopSkins(game: GameId): ShopSkin[] {
+  if (isExtraGame(game)) {
+    return getArcadeSkins(game).map((s) => ({
+      id: s.id,
+      nameEn: s.nameEn,
+      nameAr: s.nameAr,
+      price: s.price,
+      preview: s.preview,
+      cardBackArt: CARD_GAMES.has(game) ? s.cardBackArt : undefined,
+    }));
+  }
+  const classic =
+    game === 'solitaire'
+      ? SOLITAIRE_SKINS
+      : game === 'sudoku'
+        ? SUDOKU_SKINS
+        : game === 'crossword'
+          ? CROSSWORD_SKINS
+          : HEARTS_SKINS;
+  return classic.map((s) => ({
+    id: s.id,
+    nameEn: s.nameEn,
+    nameAr: s.nameAr,
+    price: s.price,
+    preview: s.preview,
+    cardBackArt: 'cardBackArt' in s ? s.cardBackArt : undefined,
+  }));
+}
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -53,6 +108,7 @@ export default function ShopScreen() {
 
   const [tab, setTab] = useState<ShopTab>('skins');
   const [selectedGame, setSelectedGame] = useState<GameId>('solitaire');
+  const [selectedGroup, setSelectedGroup] = useState<ShopGroup>('classic');
   const [now, setNow] = useState(() => Date.now());
   const [pendingPack, setPendingPack] = useState<CoinPack | null>(null);
 
@@ -97,20 +153,30 @@ export default function ShopScreen() {
     ]);
   };
 
-  const skinsForSelectedGame =
-    selectedGame === 'solitaire'
-      ? SOLITAIRE_SKINS
-      : selectedGame === 'sudoku'
-        ? SUDOKU_SKINS
-        : selectedGame === 'crossword'
-          ? CROSSWORD_SKINS
-          : HEARTS_SKINS;
+  const skinsForSelectedGame = getShopSkins(selectedGame);
 
-  const gameFilters: { id: GameId; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-    { id: 'solitaire', label: t('solitaire'), icon: 'albums' },
-    { id: 'sudoku', label: t('sudoku'), icon: 'grid' },
-    { id: 'crossword', label: t('crossword'), icon: 'text' },
-    { id: 'hearts', label: t('hearts'), icon: 'heart' },
+  const classicFilters: ShopGameFilter[] = [
+    { id: 'solitaire', label: t('solitaire'), icon: 'albums', group: 'classic' },
+    { id: 'sudoku', label: t('sudoku'), icon: 'grid', group: 'classic' },
+    { id: 'crossword', label: t('crossword'), icon: 'text', group: 'classic' },
+    { id: 'hearts', label: t('hearts'), icon: 'heart', group: 'classic' },
+  ];
+  const allFilters: ShopGameFilter[] = [
+    ...classicFilters,
+    ...EXTRA_GAMES.map((g) => ({
+      id: g.id as GameId,
+      label: language === 'ar' ? g.nameAr : g.nameEn,
+      icon: g.icon,
+      group: g.category as ShopGroup,
+    })),
+  ];
+  const gameFilters = allFilters.filter((f) => f.group === selectedGroup);
+  const groupFilters: { id: ShopGroup; label: string }[] = [
+    { id: 'classic', label: language === 'ar' ? 'الكلاسيكية' : 'Classics' },
+    ...GAME_CATEGORIES.map((c) => ({
+      id: c.id as ShopGroup,
+      label: language === 'ar' ? c.nameAr : c.nameEn,
+    })),
   ];
 
   return (
@@ -179,6 +245,40 @@ export default function ShopScreen() {
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={[styles.filterRow, isRTL && styles.rowReverse]}
             >
+              {groupFilters.map((grp) => {
+                const active = selectedGroup === grp.id;
+                return (
+                  <Pressable
+                    key={grp.id}
+                    onPress={() => {
+                      setSelectedGroup(grp.id);
+                      const first = allFilters.find((f) => f.group === grp.id);
+                      if (first) setSelectedGame(first.id);
+                      triggerHaptic('light');
+                    }}
+                    style={[
+                      styles.groupPill,
+                      { borderBottomColor: active ? activeTheme.primary : 'transparent' },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.groupText,
+                        { color: active ? activeTheme.primary : activeTheme.textSecondary },
+                      ]}
+                    >
+                      {grp.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[styles.filterRow, isRTL && styles.rowReverse]}
+            >
               {gameFilters.map((g) => {
                 const active = selectedGame === g.id;
                 return (
@@ -233,7 +333,7 @@ export default function ShopScreen() {
                   >
                     {/* Live Artwork / Swatch Preview */}
                     <View style={styles.swatchRow}>
-                      {'cardBackArt' in skin ? (
+                      {skin.cardBackArt ? (
                         <View style={[styles.swatchMain, { backgroundColor: skin.preview[0] }]}>
                           <Image
                             source={ART_ASSETS.cardBacks[skin.cardBackArt]}
@@ -634,6 +734,12 @@ const styles = StyleSheet.create({
   scroll: { paddingHorizontal: 16, paddingBottom: 32, gap: 14 },
 
   filterRow: { flexDirection: 'row', gap: 8, paddingBottom: 4 },
+  groupPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderBottomWidth: 2,
+  },
+  groupText: { fontSize: 14, fontWeight: '800' },
   filterPill: {
     flexDirection: 'row',
     alignItems: 'center',

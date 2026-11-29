@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
+import { AD_PACING_RULES } from '../../lib/ads/pacing';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
 export default function SettingsScreen() {
@@ -166,7 +167,7 @@ export default function SettingsScreen() {
             </View>
             <View style={[styles.adBox, { backgroundColor: activeTheme.bg }]}>
               <Text style={[styles.adNum, { color: activeTheme.primary }]}>
-                {session.interstitialsShown}/2
+                {session.interstitialsShown}/{AD_PACING_RULES.MAX_SESSION_INTERSTITIALS}
               </Text>
               <Text style={[styles.adLbl, { color: activeTheme.textSecondary }]}>
                 {t('interstitialsShown')}
@@ -174,7 +175,7 @@ export default function SettingsScreen() {
             </View>
             <View style={[styles.adBox, { backgroundColor: activeTheme.bg }]}>
               <Text style={[styles.adNum, { color: activeTheme.primary }]}>
-                {session.rewardedShown}/3
+                {session.rewardedShown}/{AD_PACING_RULES.MAX_SESSION_REWARDED}
               </Text>
               <Text style={[styles.adLbl, { color: activeTheme.textSecondary }]}>
                 {t('rewardedShown')}
@@ -216,29 +217,34 @@ export default function SettingsScreen() {
             <Text style={styles.privacyBtnText}>{t('manageAdPrivacy')}</Text>
           </Pressable>
 
-          <Pressable
-            onPress={() => {
-              resetSession();
-              triggerHaptic('light');
-            }}
-            style={[styles.secondaryBtn, { backgroundColor: activeTheme.surfaceMuted }]}
-          >
-            <Text style={[styles.secondaryBtnText, { color: activeTheme.text }]}>
-              {t('resetSessionAds')}
-            </Text>
-          </Pressable>
+          {/* Testing helpers: development builds only */}
+          {__DEV__ && (
+            <>
+              <Pressable
+                onPress={() => {
+                  resetSession();
+                  triggerHaptic('light');
+                }}
+                style={[styles.secondaryBtn, { backgroundColor: activeTheme.surfaceMuted }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: activeTheme.text }]}>
+                  {t('resetSessionAds')}
+                </Text>
+              </Pressable>
 
-          <Pressable
-            onPress={() => {
-              resetShopAdCooldown();
-              triggerHaptic('light');
-            }}
-            style={[styles.secondaryBtn, { backgroundColor: activeTheme.surfaceMuted }]}
-          >
-            <Text style={[styles.secondaryBtnText, { color: activeTheme.text }]}>
-              {t('resetShopCooldown')}
-            </Text>
-          </Pressable>
+              <Pressable
+                onPress={() => {
+                  resetShopAdCooldown();
+                  triggerHaptic('light');
+                }}
+                style={[styles.secondaryBtn, { backgroundColor: activeTheme.surfaceMuted }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: activeTheme.text }]}>
+                  {t('resetShopCooldown')}
+                </Text>
+              </Pressable>
+            </>
+          )}
         </View>
 
         {/* Danger Zone */}
