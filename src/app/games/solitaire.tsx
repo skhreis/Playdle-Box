@@ -22,6 +22,7 @@ import { useAds } from '../../context/AdContext';
 import { formatTime } from '../../components/GameHeader';
 import { CardData, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import { VictoryModal } from '../../components/VictoryModal';
+import { TutorialModal, useTutorial } from '../../components/TutorialModal';
 import { NeedHintsModal } from '../../components/NeedHintsModal';
 import { DopamineBurst, DopamineEvent } from '../../components/DopamineBurst';
 import {
@@ -150,6 +151,7 @@ function createArenaPanResponder() {
 }
 
 export default function SolitaireScreen() {
+  const tutorial = useTutorial('solitaire');
   const router = useRouter();
   const { width: winW, height: winH } = useWindowDimensions();
   const { t, isRTL } = useLanguage();
@@ -925,6 +927,14 @@ export default function SolitaireScreen() {
       edges={['left', 'right', 'top', 'bottom']}
     >
       <GameBackground game="solitaire" accent={solitaireSkin.accent} detail={solitaireSkin.slotBorder} baseColor={solitaireSkin.tableBg} />
+      <TutorialModal
+        game="solitaire"
+        title={t('solitaire')}
+        accent={solitaireSkin.accent}
+        visible={tutorial.visible}
+        firstRun={tutorial.firstRun}
+        onClose={tutorial.close}
+      />
       {/* Compact Responsive HUD (Never overflows in portrait or landscape) */}
       <View style={[styles.hud, isRTL && styles.rowReverse]}>
         <View style={[styles.hudGroup, isRTL && styles.rowReverse]}>
@@ -991,6 +1001,18 @@ export default function SolitaireScreen() {
             style={[styles.hudIconBtn, (history.length === 0 || won) && { opacity: 0.4 }]}
           >
             <Ionicons name="arrow-undo" size={16} color={COLORS.text} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              triggerHaptic('light');
+              tutorial.open();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={isRTL ? 'طريقة اللعب' : 'How to play'}
+            style={styles.hudIconBtn}
+          >
+            <Ionicons name="help" size={17} color={solitaireSkin.accentDark} />
           </Pressable>
 
           <Pressable onPress={handleHint} style={styles.hudHintBtn}>

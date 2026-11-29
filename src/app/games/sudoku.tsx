@@ -479,6 +479,7 @@ export default function SudokuScreen() {
       <GameBackground game="sudoku" accent={sudokuSkin.accent} detail={sudokuSkin.gridBorder} baseColor={sudokuSkin.screenBg} />
       <GameHeader
         title={t('sudoku')}
+        tutorialGame="sudoku"
         accentColor={sudokuSkin.accent}
         darkText={isDarkSkin}
         showHints={false}

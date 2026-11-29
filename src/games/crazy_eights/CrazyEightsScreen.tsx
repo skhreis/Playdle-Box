@@ -1,30 +1,48 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import {
+  DragArena,
+  DropZone,
+  PRESS_NOW,
+  useCardDrag,
+  ViewHandle,
+  ViewRef,
+} from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
 import { CardData, isRedSuit, PlayingCard, Suit, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import { RADIUS, SHADOWS } from '../../theme';
 import { Flight, FlightLayer, nextFlightKey, Point, useFlights } from '../pyramid/CardFx';
+import { SlideCard } from '../spades/SlideCard';
 import {
   canDraw,
   canPass,
   chooseAiAction,
   createCrazyEightsGame,
   CrazyEightsState,
+  Difficulty,
   drawableCount,
   drawCard,
   isPlayable,
   pass,
   playableCards,
   playCard,
+  sortHand,
   SUITS,
   topCard,
 } from './engine';
+
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
+
+/** What is being dragged: a card from your hand, or the top of the draw pile. */
+type DragSource = { kind: 'hand'; card: CardData } | { kind: 'pile' };
+type DropTarget = 'discard' | 'hand';
 
 type Text2 = (en: string, ar: string) => string;
 
@@ -52,6 +70,7 @@ export default function CrazyEightsScreen() {
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const [game, setGame] = useState<CrazyEightsState>(createCrazyEightsGame);
   const [played, setPlayed] = useState(0);
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('crazy_eights.difficulty', 'medium', DIFFICULTIES);
   const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
@@ -112,6 +131,12 @@ export default function CrazyEightsScreen() {
     [L]
   );
 
+  const diffLabels: Record<Difficulty, string> = {
+    easy: L('Easy', 'سهل'),
+    medium: L('Medium', 'متوسط'),
+    hard: L('Hard', 'صعب'),
+  };
+
   return (
     <ArcadeShell
       game="crazy_eights"
@@ -125,11 +150,30 @@ export default function CrazyEightsScreen() {
           <HudChip skin={skin} icon="layers-outline" label={L('Played', 'لُعبت')} value={played} />
         </>
       }
+      controls={
+        <View style={styles.diffRow}>
+          {DIFFICULTIES.map((d) => (
+            <ArcadeButton
+              key={d}
+              skin={skin}
+              label={diffLabels[d]}
+              variant="secondary"
+              active={difficulty === d}
+              onPress={() => {
+                if (d === difficulty) return;
+                setDifficulty(d);
+                newGame();
+              }}
+            />
+          ))}
+        </View>
+      }
     >
       {({ width, height, celebrate }) => (
         <CrazyEightsBoard
           key={roundKey}
           game={game}
+          difficulty={difficulty}
           width={width}
           height={height}
           skin={skin}
@@ -273,6 +317,7 @@ const Seat = React.memo(function Seat({
 
 interface BoardProps {
   game: CrazyEightsState;
+  difficulty: Difficulty;
   width: number;
   height: number;
   skin: ArcadeSkin;
@@ -284,6 +329,7 @@ interface BoardProps {
 
 const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
   game,
+  difficulty,
   width,
   height,
   skin,
@@ -295,7 +341,9 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
   const { triggerHaptic } = usePlayer();
   const geo = useMemo(() => computeGeometry(width, height), [width, height]);
   const { flights, add, finish } = useFlights();
-  const [pendingEight, setPendingEight] = useState<string | null>(null);
+  // An 8 waiting for its suit; `dropped` when it was dragged onto the pile.
+  const [pendingEight, setPendingEight] = useState<{ id: string; dropped: boolean } | null>(null);
+  const pileTouchRef = useRef<ViewHandle | null>(null);
   const names = useMemo(() => seatNames(L), [L]);
   const { cw, ch } = geo;
 
@@ -314,7 +362,7 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
     const p = game.turn;
     const id = setTimeout(
       () => {
-        const action = chooseAiAction(game);
+        const action = chooseAiAction(game, difficulty);
         if (action.kind === 'play') {
           const card = game.hands[p].find((c) => c.id === action.cardId)!;
           const next = playCard(game, action.cardId, action.suit);
@@ -349,20 +397,23 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
       game.drawsThisTurn > 0 ? 480 : 820
     );
     return () => clearTimeout(id);
-  }, [add, celebrate, disabled, game, geo, L, names, onCommit, skin.danger]);
+  }, [add, celebrate, difficulty, disabled, game, geo, L, names, onCommit, skin.danger]);
 
   const myTurn = !disabled && game.winner === null && game.turn === 0;
 
-  const doPlay = (card: CardData, suit?: Suit) => {
+  /** `dropped`: the card was dragged onto the pile, so it is already there (no flight). */
+  const doPlay = (card: CardData, suit?: Suit, dropped = false) => {
     const next = playCard(game, card.id, suit);
     if (!next) return;
-    add({
-      key: nextFlightKey('play'),
-      card: { ...card, faceUp: true },
-      from: handPoint(game.hands[0], card.id),
-      to: geo.discard,
-      mode: 'fly',
-    });
+    if (!dropped) {
+      add({
+        key: nextFlightKey('play'),
+        card: { ...card, faceUp: true },
+        from: handPoint(game.hands[0], card.id),
+        to: geo.discard,
+        mode: 'fly',
+      });
+    }
     triggerHaptic(card.rank === 8 ? 'medium' : 'light');
     if (card.rank === 8) celebrate(L(`Wild! ${SUIT_SYMBOLS[suit!]}`, `جوكر! ${SUIT_SYMBOLS[suit!]}`));
     else if (next.winner === null && next.hands[0].length === 1) celebrate(L('Last card!', 'آخر ورقة!'));
@@ -377,32 +428,113 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
     }
     if (card.rank === 8) {
       triggerHaptic('light');
-      setPendingEight(card.id);
+      setPendingEight({ id: card.id, dropped: false });
       return;
     }
     doPlay(card);
   };
 
-  const chooseSuit = (suit: Suit) => {
-    const card = game.hands[0].find((c) => c.id === pendingEight);
-    setPendingEight(null);
-    if (card) doPlay(card, suit);
+  const tapHandCardId = (id: string) => {
+    const card = game.hands[0].find((c) => c.id === id);
+    if (card) tapHandCard(card);
   };
 
-  const tapDraw = () => {
+  const chooseSuit = (suit: Suit) => {
+    const pending = pendingEight;
+    const card = game.hands[0].find((c) => c.id === pending?.id);
+    setPendingEight(null);
+    if (card) doPlay(card, suit, pending?.dropped);
+  };
+
+  /**
+   * Draw one card. `landedId`/`landedAt`: the pile's top was dragged into the
+   * hand; if that card is the one drawn it is already in place (no flight).
+   */
+  const doDraw = (landedId?: string, landedAt?: Point) => {
     if (!myTurn || !canDraw(game, 0)) return;
     const res = drawCard(game);
     if (!res) return;
-    add({
-      key: nextFlightKey('draw'),
-      card: { ...res.card, faceUp: true },
-      from: geo.drawPile,
-      to: handPoint(res.state.hands[0], res.card.id),
-      mode: 'fly',
-      duration: 320,
-    });
+    if (res.card.id !== landedId) {
+      add({
+        key: nextFlightKey('draw'),
+        card: { ...res.card, faceUp: true },
+        from: landedAt ?? geo.drawPile,
+        to: handPoint(res.state.hands[0], res.card.id),
+        mode: 'fly',
+        duration: landedAt ? 220 : 320,
+      });
+    }
     triggerHaptic('light');
     onCommit(res.state, false);
+  };
+
+  const tapDraw = () => doDraw();
+
+  /* ------------------------------ Dragging ------------------------------ */
+
+  // The card a draw would take (unknown when the discards must be reshuffled).
+  const nextDraw = game.drawPile.length ? game.drawPile[game.drawPile.length - 1] : null;
+  const handZoneTop = geo.handTop - geo.lift - 6;
+  // Where the drawn card will sit in the hand, so a dragged draw lands right there.
+  let drawLand = { x: width / 2 - cw / 2, y: geo.lift + 6 };
+  if (nextDraw) {
+    const after = sortHand([...game.hands[0], nextDraw]);
+    const at = handLayout(width, cw, after.length);
+    const idx = after.findIndex((c) => c.id === nextDraw.id);
+    drawLand = {
+      x: at.start + idx * at.step,
+      y: geo.handTop - (isPlayable(game, nextDraw) ? geo.lift : 0) - handZoneTop,
+    };
+  }
+
+  const drag = useCardDrag<DragSource, DropTarget>({
+    enabled: myTurn && !pendingEight,
+    canDrop: (p, to) => {
+      if (!myTurn || pendingEight) return false;
+      if (p.source.kind === 'hand') return to === 'discard' && isPlayable(game, p.source.card);
+      return to === 'hand' && canDraw(game, 0);
+    },
+    onDrop: (p, to) => {
+      if (p.source.kind === 'hand' && to === 'discard') {
+        const card = p.source.card;
+        if (card.rank === 8) {
+          // The 8 sits on the pile while you pick its suit.
+          triggerHaptic('light');
+          setPendingEight({ id: card.id, dropped: true });
+        } else {
+          doPlay(card, undefined, true);
+        }
+      } else if (p.source.kind === 'pile' && to === 'hand') {
+        doDraw(p.cards[0].id, {
+          x: drawLand.x + cw / 2,
+          y: handZoneTop + drawLand.y + ch / 2,
+        });
+      }
+    },
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
+  const onHandPressIn = (id: string, view: ViewRef) => {
+    if (!myTurn || pendingEight) return;
+    const card = game.hands[0].find((c) => c.id === id);
+    if (!card) return; // any card lifts; an unplayable one glides back (like Solitaire)
+    drag.arm({ source: { kind: 'hand', card }, cards: [card] }, view);
+  };
+
+  const onPilePressIn = () => {
+    if (!myTurn || pendingEight || !canDraw(game, 0)) return;
+    const top: CardData = nextDraw
+      ? { ...nextDraw, faceUp: false }
+      : { id: 'pile-back', suit: 'spades', rank: 1, faceUp: false };
+    drag.arm({ source: { kind: 'pile' }, cards: [top] }, pileTouchRef);
   };
 
   const tapPass = () => {
@@ -449,8 +581,11 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
   const pileTop = geo.drawPile.y - ch / 2;
   const statusTop = pileTop - 34;
 
+  const droppedEight =
+    pendingEight?.dropped ? (hand.find((c) => c.id === pendingEight.id) ?? null) : null;
+
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {[1, 2, 3].map((p) => (
         <Seat
           key={p}
@@ -491,7 +626,10 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
 
       {/* Draw pile */}
       <Pressable
+        ref={pileTouchRef}
         onPress={tapDraw}
+        onPressIn={iCanDraw ? onPilePressIn : undefined}
+        {...PRESS_NOW}
         disabled={!iCanDraw}
         accessibilityRole="button"
         accessibilityLabel={L('Draw a card', 'اسحب ورقة')}
@@ -517,7 +655,14 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
       </Pressable>
 
       {/* Discard */}
-      <View style={[styles.abs, { left: geo.discard.x - cw / 2, top: pileTop }]}>
+      <DropZone
+        drag={drag}
+        id="discard"
+        target="discard"
+        land={{ x: 0, y: 0 }}
+        highlightColor={skin.accent}
+        style={[styles.abs, { left: geo.discard.x - cw / 2, top: pileTop, width: cw, height: ch }]}
+      >
         {under && discardTop && under.id !== discardTop.id && (
           <View style={[styles.abs, { left: 3, top: 3, transform: [{ rotate: '-6deg' }] }]}>
             <PlayingCard card={under} width={cw} height={ch} cardBackColors={skin.cardBack} cardBackArt={skin.cardBackArt} />
@@ -525,6 +670,11 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
         )}
         {discardTop && (
           <PlayingCard card={discardTop} width={cw} height={ch} cardBackColors={skin.cardBack} cardBackArt={skin.cardBackArt} />
+        )}
+        {droppedEight && (
+          <View style={[styles.abs, { left: 0, top: 0 }]}>
+            <PlayingCard card={droppedEight} width={cw} height={ch} cardBackColors={skin.cardBack} cardBackArt={skin.cardBackArt} />
+          </View>
         )}
         {showSuitChip && (
           <View
@@ -541,38 +691,48 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
             <Text style={[styles.suitChipText, { color: suitColor }]}>{SUIT_SYMBOLS[game.activeSuit]}</Text>
           </View>
         )}
-      </View>
+      </DropZone>
 
       {/* Your hand */}
       {hand.map((card, i) => {
         const playable = playableIds.has(card.id);
-        const flying = flyingIds.has(card.id);
+        const hidden =
+          flyingIds.has(card.id) || drag.draggingIds.has(card.id) || droppedEight?.id === card.id;
         return (
-          <View
+          <SlideCard
             key={card.id}
-            style={[
-              styles.abs,
-              {
-                left: start + i * step,
-                top: geo.handTop - (playable ? geo.lift : 0),
-                zIndex: i + 1,
-                opacity: flying ? 0 : 1,
-              },
-            ]}
-          >
-            <PlayingCard
-              card={card}
-              width={cw}
-              height={ch}
-              animateEntrance
-              highlighted={playable && card.rank === 8}
-              cardBackColors={skin.cardBack}
-              cardBackArt={skin.cardBackArt}
-              onPress={myTurn ? () => tapHandCard(card) : undefined}
-            />
-          </View>
+            card={card}
+            x={start + i * step}
+            y={geo.handTop - (playable ? geo.lift : 0)}
+            w={cw}
+            h={ch}
+            z={i + 1}
+            animateEntrance
+            highlighted={playable && card.rank === 8}
+            ringColor={skin.accent}
+            cardBack={skin.cardBack}
+            cardBackArt={skin.cardBackArt}
+            onPress={myTurn ? tapHandCardId : undefined}
+            onPressIn={myTurn ? onHandPressIn : undefined}
+            hidden={hidden}
+            snap={drag.landedIds.has(card.id)}
+          />
         );
       })}
+
+      {/* Drag the draw pile's top card down here to draw it */}
+      <DropZone
+        drag={drag}
+        id="hand"
+        target="hand"
+        land={drawLand}
+        highlightColor={skin.accent}
+        style={[
+          styles.abs,
+          styles.dropLayer,
+          { left: 0, top: handZoneTop, width, height: Math.max(ch, height - handZoneTop) },
+        ]}
+      />
 
       <FlightLayer flights={flights} width={cw} height={ch} skin={skin} onDone={finish} />
 
@@ -603,12 +763,14 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
           </View>
         </Pressable>
       )}
-    </View>
+    </DragArena>
   );
 });
 
 const styles = StyleSheet.create({
+  diffRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   abs: { position: 'absolute' },
+  dropLayer: { zIndex: 60 },
   pill: {
     marginTop: 4,
     height: PILL_H,

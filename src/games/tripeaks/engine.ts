@@ -1,4 +1,4 @@
-import type { CardData, Rank, Suit } from '../../components/PlayingCard';
+import type { CardData, Rank, Suit } from '../../components/cards';
 
 /**
  * Tri Peaks solitaire.
@@ -160,20 +160,69 @@ function deal(): TriPeaksState {
   return { tableau, stock, waste, streak: 0, bestStreak: 0, score: 0, peaksCleared: 0 };
 }
 
-/** Deal a round, preferring one the solver proves winnable. */
-export function createTriPeaksGame(): TriPeaksState {
+/* ------------------------------- Difficulty -------------------------------- */
+
+export type TriPeaksDifficulty = 'easy' | 'normal';
+export const TRIPEAKS_DIFFICULTIES: readonly TriPeaksDifficulty[] = ['easy', 'normal'];
+
+/** Longest run of plays using only face-up cards (what a player can see). */
+function visibleChain(state: TriPeaksState, depth: number): number {
+  if (depth === 0) return 0;
+  let best = 0;
+  for (let i = 0; i < TABLEAU_SIZE; i++) {
+    if (!state.tableau[i]?.faceUp || !canPlay(state, i)) continue;
+    best = Math.max(best, 1 + visibleChain(play(state, i)!, depth - 1));
+  }
+  return best;
+}
+
+/**
+ * A plain player who never peeks at face-down cards: plays the card that
+ * starts the longest visible run, otherwise draws. True if it clears the board.
+ */
+export function simplePlayerWins(start: TriPeaksState): boolean {
+  let state = start;
+  for (let step = 0; step < 120; step++) {
+    if (isWon(state)) return true;
+    let bestI = -1;
+    let best = -1;
+    for (let i = 0; i < TABLEAU_SIZE; i++) {
+      if (!canPlay(state, i)) continue;
+      const v = visibleChain(play(state, i)!, 3);
+      if (v > best) {
+        best = v;
+        bestI = i;
+      }
+    }
+    if (bestI >= 0) state = play(state, bestI)!;
+    else if (state.stock.length) state = draw(state);
+    else return false;
+  }
+  return isWon(state);
+}
+
+/**
+ * Deal a round, preferring one the solver proves winnable. Easy deals are
+ * also ones a simple left-to-right player wins without lookahead.
+ */
+export function createTriPeaksGame(difficulty: TriPeaksDifficulty = 'normal'): TriPeaksState {
   let fallback: TriPeaksState | null = null;
-  for (let attempt = 0; attempt < 40; attempt++) {
+  let proven: TriPeaksState | null = null;
+  const attempts = difficulty === 'easy' ? 80 : 40;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const state = deal();
     const verdict = solve(
       state.tableau.map((c) => c!.rank),
       state.stock.map((c) => c.rank as number).reverse(),
       state.waste[0].rank
     );
-    if (verdict === true) return state;
+    if (verdict === true) {
+      if (difficulty === 'normal' || simplePlayerWins(state)) return state;
+      proven ??= state;
+    }
     if (verdict === null && !fallback) fallback = state;
   }
-  return fallback ?? deal();
+  return proven ?? fallback ?? deal();
 }
 
 const SUITS: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];

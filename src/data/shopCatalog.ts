@@ -1,8 +1,21 @@
 import { GameId } from '../context/PlayerContext';
 import { CardBackArtKey } from './artAssets';
 import { DEFAULT_ARCADE_SKIN_IDS } from './extraSkins';
+import { brightenForDark, mix } from '../lib/color';
 
-export type AppThemeId = 'bright_casual' | 'warm_sunset' | 'mint_fresh' | 'midnight_dark';
+export type AppThemeId =
+  | 'bright_casual'
+  | 'warm_sunset'
+  | 'mint_fresh'
+  | 'midnight_dark'
+  | 'ocean_breeze'
+  | 'sakura_bloom'
+  | 'coffee_house'
+  | 'lavender_dream'
+  | 'desert_dune'
+  | 'forest_night'
+  | 'retro_arcade'
+  | 'arctic_aurora';
 
 export interface AppThemePalette {
   id: AppThemeId;
@@ -23,6 +36,8 @@ export interface AppThemePalette {
   primary: string;
   primaryLight: string;
   tabBarBg: string;
+  /** Signature gradient: hero banners, featured cards, highlights. */
+  gradient: [string, string];
 }
 
 export const APP_THEMES: AppThemePalette[] = [
@@ -45,6 +60,7 @@ export const APP_THEMES: AppThemePalette[] = [
     primary: '#4F46E5',
     primaryLight: '#EEF2FF',
     tabBarBg: '#FFFFFF',
+    gradient: ['#4F46E5', '#7C3AED'],
   },
   {
     id: 'warm_sunset',
@@ -65,6 +81,7 @@ export const APP_THEMES: AppThemePalette[] = [
     primary: '#EA580C',
     primaryLight: '#FFEDD5',
     tabBarBg: '#FFFBF5',
+    gradient: ['#F97316', '#E11D48'],
   },
   {
     id: 'mint_fresh',
@@ -85,6 +102,7 @@ export const APP_THEMES: AppThemePalette[] = [
     primary: '#059669',
     primaryLight: '#D1FAE5',
     tabBarBg: '#F4FDF9',
+    gradient: ['#10B981', '#0D9488'],
   },
   {
     id: 'midnight_dark',
@@ -105,6 +123,175 @@ export const APP_THEMES: AppThemePalette[] = [
     primary: '#8B5CF6',
     primaryLight: '#2E1065',
     tabBarBg: '#1E293B',
+    gradient: ['#8B5CF6', '#6366F1'],
+  },
+  {
+    id: 'ocean_breeze',
+    nameEn: 'Ocean Breeze',
+    nameAr: 'نسيم المحيط',
+    descEn: 'Sea-glass blues with a bright surf accent',
+    descAr: 'أزرق زجاج البحر مع لمسة أمواج مشرقة',
+    price: 750,
+    isDark: false,
+    preview: ['#EFF8FF', '#FFFFFF', '#0284C7'],
+    bg: '#EFF8FF',
+    surface: '#FFFFFF',
+    surfaceMuted: '#DCEFFC',
+    border: '#BAE0F7',
+    text: '#082F49',
+    textSecondary: '#0C4A6E',
+    textMuted: '#5B8DB0',
+    primary: '#0284C7',
+    primaryLight: '#E0F2FE',
+    tabBarBg: '#F7FBFF',
+    gradient: ['#0EA5E9', '#14B8A6'],
+  },
+  {
+    id: 'sakura_bloom',
+    nameEn: 'Sakura Bloom',
+    nameAr: 'زهر الكرز',
+    descEn: 'Soft blossom pink with plum ink',
+    descAr: 'وردي ناعم كزهر الكرز بلمسات برقوقية',
+    price: 900,
+    isDark: false,
+    preview: ['#FFF4F7', '#FFFFFF', '#DB2777'],
+    bg: '#FFF4F7',
+    surface: '#FFFFFF',
+    surfaceMuted: '#FCE4EC',
+    border: '#F8C8D8',
+    text: '#4A1030',
+    textSecondary: '#831843',
+    textMuted: '#C0708F',
+    primary: '#DB2777',
+    primaryLight: '#FCE7F3',
+    tabBarBg: '#FFF9FB',
+    gradient: ['#F472B6', '#A855F7'],
+  },
+  {
+    id: 'coffee_house',
+    nameEn: 'Coffee House',
+    nameAr: 'المقهى',
+    descEn: 'Latte cream, roasted browns and caramel',
+    descAr: 'كريمة اللاتيه وبني محمص ولمسة كراميل',
+    price: 1000,
+    isDark: false,
+    preview: ['#F7F1EA', '#FFFDFA', '#9A5B2E'],
+    bg: '#F7F1EA',
+    surface: '#FFFDFA',
+    surfaceMuted: '#EFE3D5',
+    border: '#E2CFBA',
+    text: '#2B1A10',
+    textSecondary: '#5C3B24',
+    textMuted: '#A3846A',
+    primary: '#9A5B2E',
+    primaryLight: '#F3E6D8',
+    tabBarBg: '#FBF7F2',
+    gradient: ['#B7793F', '#6F3B1D'],
+  },
+  {
+    id: 'lavender_dream',
+    nameEn: 'Lavender Dream',
+    nameAr: 'حلم الخزامى',
+    descEn: 'Dreamy lilac haze with violet highlights',
+    descAr: 'ضباب ليلكي حالم بلمسات بنفسجية',
+    price: 1200,
+    isDark: false,
+    preview: ['#F7F4FF', '#FFFFFF', '#7C3AED'],
+    bg: '#F7F4FF',
+    surface: '#FFFFFF',
+    surfaceMuted: '#ECE6FD',
+    border: '#DDD3FB',
+    text: '#21124A',
+    textSecondary: '#4C1D95',
+    textMuted: '#9483C9',
+    primary: '#7C3AED',
+    primaryLight: '#EDE9FE',
+    tabBarBg: '#FBF9FF',
+    gradient: ['#A78BFA', '#EC4899'],
+  },
+  {
+    id: 'desert_dune',
+    nameEn: 'Desert Dune',
+    nameAr: 'كثبان الصحراء',
+    descEn: 'Warm sand, terracotta and golden hour',
+    descAr: 'رمال دافئة وتيراكوتا وساعة ذهبية',
+    price: 1350,
+    isDark: false,
+    preview: ['#FBF3E4', '#FFFBF3', '#C2410C'],
+    bg: '#FBF3E4',
+    surface: '#FFFBF3',
+    surfaceMuted: '#F4E4C8',
+    border: '#E9D2AA',
+    text: '#3A2410',
+    textSecondary: '#7A4A1E',
+    textMuted: '#B48A5C',
+    primary: '#C2410C',
+    primaryLight: '#FBE6D2',
+    tabBarBg: '#FFF8EC',
+    gradient: ['#F59E0B', '#C2410C'],
+  },
+  {
+    id: 'forest_night',
+    nameEn: 'Forest Night',
+    nameAr: 'ليل الغابة',
+    descEn: 'Deep pine darkness with firefly lime',
+    descAr: 'ظلمة الصنوبر العميقة بضوء اليراعات',
+    price: 1800,
+    isDark: true,
+    preview: ['#0C1A14', '#13251C', '#84CC16'],
+    bg: '#0C1A14',
+    surface: '#13251C',
+    surfaceMuted: '#1C3328',
+    border: '#24402F',
+    text: '#ECFDF3',
+    textSecondary: '#B7D8C4',
+    textMuted: '#7FA38E',
+    primary: '#84CC16',
+    primaryLight: '#1F3A12',
+    tabBarBg: '#11211A',
+    gradient: ['#84CC16', '#10B981'],
+  },
+  {
+    id: 'retro_arcade',
+    nameEn: 'Retro Arcade',
+    nameAr: 'أركيد كلاسيكي',
+    descEn: 'Midnight cabinet glow in magenta and cyan',
+    descAr: 'توهج صالة الألعاب بالأرجواني والسماوي',
+    price: 2200,
+    isDark: true,
+    preview: ['#120B24', '#1C1236', '#F0ABFC'],
+    bg: '#120B24',
+    surface: '#1C1236',
+    surfaceMuted: '#2A1C4D',
+    border: '#3B2A66',
+    text: '#FDF4FF',
+    textSecondary: '#E0C8F5',
+    textMuted: '#A58BC4',
+    primary: '#E879F9',
+    primaryLight: '#3B1650',
+    tabBarBg: '#170E2E',
+    gradient: ['#E879F9', '#22D3EE'],
+  },
+  {
+    id: 'arctic_aurora',
+    nameEn: 'Arctic Aurora',
+    nameAr: 'الشفق القطبي',
+    descEn: 'Polar night lit by teal and violet aurora',
+    descAr: 'ليل قطبي يضيئه شفق أخضر وبنفسجي',
+    price: 2500,
+    isDark: true,
+    preview: ['#071722', '#0E2333', '#2DD4BF'],
+    bg: '#071722',
+    surface: '#0E2333',
+    surfaceMuted: '#163247',
+    border: '#1F4058',
+    text: '#EFFBFF',
+    textSecondary: '#B5D7E6',
+    textMuted: '#77A3B8',
+    primary: '#2DD4BF',
+    primaryLight: '#0F3B3F',
+    tabBarBg: '#0B1D2B',
+    gradient: ['#2DD4BF', '#8B5CF6'],
   },
 ];
 
@@ -524,6 +711,40 @@ export const SHOP_AD_DAILY_REWARDS = [40, 50, 60, 70, 80];
 
 export function getThemeById(id: AppThemeId): AppThemePalette {
   return APP_THEMES.find((t) => t.id === id) ?? APP_THEMES[0];
+}
+
+export type Appearance = 'system' | 'light' | 'dark';
+
+/**
+ * Night version of a light theme: the same character (hue, accent, gradient)
+ * on a deep background tinted with the theme's own colour.
+ */
+export function toDarkTheme(theme: AppThemePalette): AppThemePalette {
+  if (theme.isDark) return theme;
+  const tint = theme.primary;
+  const primary = brightenForDark(theme.primary, 0.22);
+  const surface = mix('#151923', tint, 0.1);
+  return {
+    ...theme,
+    isDark: true,
+    bg: mix('#0B0E15', tint, 0.08),
+    surface,
+    surfaceMuted: mix('#212634', tint, 0.14),
+    border: mix('#2B3142', tint, 0.16),
+    text: '#F4F6FB',
+    textSecondary: mix('#C6CCD8', tint, 0.1),
+    textMuted: mix('#8C94A7', tint, 0.12),
+    primary,
+    primaryLight: mix('#151923', primary, 0.24),
+    tabBarBg: surface,
+    preview: [mix('#0B0E15', tint, 0.08), surface, primary],
+  };
+}
+
+/** The palette to draw with: the equipped theme, in its dark form when dark mode is on. */
+export function resolveTheme(id: AppThemeId, dark: boolean): AppThemePalette {
+  const theme = getThemeById(id);
+  return dark ? toDarkTheme(theme) : theme;
 }
 
 export function getSolitaireSkin(id: string): SolitaireSkin {

@@ -1,7 +1,60 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
+import { PRESS_NOW, type ViewHandle, type ViewRef } from '../../components/CardDrag';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
+
+/**
+ * A face card that can be tapped and picked up by the shared card drag
+ * (`onPressIn` hands the touched view to `drag.arm`). `hidden` keeps its place
+ * while the drag overlay draws it.
+ */
+export const TouchCard = React.memo(function TouchCard({
+  card,
+  width,
+  height,
+  skin,
+  selected = false,
+  hidden = false,
+  onPress,
+  onPressIn,
+}: {
+  card: CardData;
+  width: number;
+  height: number;
+  skin: ArcadeSkin;
+  selected?: boolean;
+  hidden?: boolean;
+  onPress?: () => void;
+  onPressIn?: (view: ViewRef) => void;
+}) {
+  const touchRef = useRef<ViewHandle | null>(null);
+  const face = (
+    <PlayingCard
+      card={card}
+      width={width}
+      height={height}
+      selected={selected}
+      cardBackColors={skin.cardBack}
+      cardBackArt={skin.cardBackArt}
+    />
+  );
+  if (!onPress && !onPressIn) {
+    return <View style={hidden ? styles.hidden : undefined}>{face}</View>;
+  }
+  return (
+    <Pressable
+      ref={touchRef}
+      onPress={onPress}
+      onPressIn={onPressIn ? () => onPressIn(touchRef) : undefined}
+      hitSlop={2}
+      style={hidden ? styles.hidden : undefined}
+      {...PRESS_NOW}
+    >
+      {face}
+    </Pressable>
+  );
+});
 
 /**
  * Transient card effects shared by the card games in this folder set
@@ -134,4 +187,5 @@ export function FlightLayer({
 
 const styles = StyleSheet.create({
   fly: { position: 'absolute', zIndex: 50, elevation: 50 },
+  hidden: { opacity: 0 },
 });

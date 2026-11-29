@@ -109,6 +109,7 @@ export function createSearchRound(
   const usable = theme.words.filter((w) => w.length <= size && w.length >= 3);
 
   let best: { grid: (string | null)[][]; words: PlacedWord[] } | null = null;
+  let bestFilled: string[][] | null = null;
   for (let attempt = 0; attempt < 40; attempt++) {
     const grid: (string | null)[][] = Array.from({ length: size }, () =>
       Array<string | null>(size).fill(null)
@@ -125,14 +126,56 @@ export function createSearchRound(
       const res = tryPlace(grid, w, dirs, size);
       if (res) placed.push(res);
     }
-    if (!best || placed.length > best.words.length) best = { grid, words: placed };
-    if (placed.length >= want) break;
+    if (best && placed.length < best.words.length) continue;
+    // Random filler can spell a listed word a second time (KIWI, SEAL...);
+    // refill a few times and keep only grids where each word reads once.
+    let clean: string[][] | null = null;
+    for (let fill = 0; fill < 12 && !clean; fill++) {
+      const filled = fillGrid(grid);
+      if (placed.every((p) => readings(filled, p.word) === (isPalindrome(p.word) ? 2 : 1))) {
+        clean = filled;
+      }
+    }
+    if (!best || placed.length > best.words.length || (clean && !bestFilled)) {
+      best = { grid, words: placed };
+      bestFilled = clean;
+    }
+    if (placed.length >= want && clean) break;
   }
 
-  const grid = best!.grid.map((row) =>
+  const grid = bestFilled ?? fillGrid(best!.grid);
+  return { size, grid, words: best!.words, themeId: theme.id };
+}
+
+function fillGrid(grid: (string | null)[][]): string[][] {
+  return grid.map((row) =>
     row.map((ch) => ch ?? LETTERS[Math.floor(Math.random() * LETTERS.length)])
   );
-  return { size, grid, words: best!.words, themeId: theme.id };
+}
+
+function isPalindrome(word: string): boolean {
+  return word === word.split('').reverse().join('');
+}
+
+/** How many times `word` reads along a straight line, in any of 8 directions. */
+function readings(grid: string[][], word: string): number {
+  const n = grid.length;
+  let count = 0;
+  for (const [dr, dc] of DIRS.hard) {
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        let i = 0;
+        while (i < word.length) {
+          const rr = r + dr * i;
+          const cc = c + dc * i;
+          if (rr < 0 || cc < 0 || rr >= n || cc >= n || grid[rr][cc] !== word[i]) break;
+          i++;
+        }
+        if (i === word.length) count++;
+      }
+    }
+  }
+  return count;
 }
 
 /** Cells on the straight line from a to b, snapped to the nearest of 8 directions. */

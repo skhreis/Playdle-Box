@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Animated, StyleSheet, Text } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Pressable, StyleSheet, Text } from 'react-native';
+import { PRESS_NOW, type ViewHandle, type ViewRef } from '../../components/CardDrag';
 import { CardData, isRedSuit, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import type { CardBackArtKey } from '../../data/artAssets';
 
@@ -24,6 +25,12 @@ interface SlideCardProps {
   cardBack: { bg: string; inner: string; border: string };
   cardBackArt: CardBackArtKey;
   onPress?: (id: string) => void;
+  /** Touch down: lets the table pick this card up if the finger drags. */
+  onPressIn?: (id: string, view: ViewRef) => void;
+  /** Being carried by a drag (drawn by the drag overlay instead). */
+  hidden?: boolean;
+  /** Just dropped here by a drag: jump to (x, y) instead of sliding. */
+  snap?: boolean;
 }
 
 /** A playing card that springs to its (x, y) target whenever it changes. */
@@ -45,38 +52,66 @@ export const SlideCard = React.memo(function SlideCard({
   cardBack,
   cardBackArt,
   onPress,
+  onPressIn,
+  hidden = false,
+  snap = false,
 }: SlideCardProps) {
-  const [pos] = useState(() => new Animated.ValueXY({ x: fromX ?? x, y: fromY ?? y }));
+  const [pos] = useState(
+    () => new Animated.ValueXY(snap ? { x, y } : { x: fromX ?? x, y: fromY ?? y })
+  );
+  const touchRef = useRef<ViewHandle | null>(null);
 
   useEffect(() => {
+    if (snap) {
+      // Dropped here by a drag: the overlay already glided it in.
+      pos.stopAnimation();
+      pos.setValue({ x, y });
+      return;
+    }
     Animated.spring(pos, {
       toValue: { x, y },
       friction: 9,
       tension: 80,
       useNativeDriver: true,
     }).start();
-  }, [pos, x, y]);
+  }, [pos, x, y, snap]);
 
   const handlePress = useCallback(() => onPress?.(card.id), [card.id, onPress]);
+  const handlePressIn = useCallback(() => onPressIn?.(card.id, touchRef), [card.id, onPressIn]);
   const faceCard = faceDown ? { ...card, faceUp: false } : card;
   const rankSize = Math.max(14, Math.round(w * 0.31));
+
+  const face = (
+    <PlayingCard
+      card={faceCard}
+      width={w}
+      height={h}
+      disabled={disabled}
+      cardBackColors={cardBack}
+      cardBackArt={cardBackArt}
+    />
+  );
 
   return (
     <Animated.View
       style={[
         styles.wrap,
         { zIndex: z, elevation: z, transform: pos.getTranslateTransform() },
+        hidden && styles.hidden,
       ]}
     >
-      <PlayingCard
-        card={faceCard}
-        width={w}
-        height={h}
-        disabled={disabled}
-        cardBackColors={cardBack}
-        cardBackArt={cardBackArt}
-        onPress={onPress ? handlePress : undefined}
-      />
+      {onPress || onPressIn ? (
+        <Pressable
+          ref={touchRef}
+          onPress={onPress ? handlePress : undefined}
+          onPressIn={onPressIn ? handlePressIn : undefined}
+          {...PRESS_NOW}
+        >
+          {face}
+        </Pressable>
+      ) : (
+        face
+      )}
       {showIndexSuit && !faceDown && (
         <Text
           pointerEvents="none"
@@ -112,6 +147,7 @@ export const SlideCard = React.memo(function SlideCard({
 
 const styles = StyleSheet.create({
   wrap: { position: 'absolute', left: 0, top: 0 },
+  hidden: { opacity: 0 },
   indexSuit: { position: 'absolute', left: 5 },
   marker: {
     position: 'absolute',

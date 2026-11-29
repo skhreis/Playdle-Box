@@ -7,6 +7,7 @@
  * no screen changes.
  */
 import type { CardBackArtKey } from './artAssets';
+import { brightenForDark, luminance, mix } from '../lib/color';
 import { EXTRA_GAMES, ExtraGameId } from '../games/registry';
 
 export interface ArcadeSkin {
@@ -232,4 +233,35 @@ export function getArcadeSkins(game: ExtraGameId): ArcadeSkin[] {
 export function getArcadeSkin(game: ExtraGameId, skinId: string | undefined): ArcadeSkin {
   const skins = getArcadeSkins(game);
   return skins.find((s) => s.id === skinId) ?? skins[0];
+}
+
+/** Games whose board/pieces are physical objects that keep their colours at night. */
+const KEEP_BOARD: ReadonlySet<ExtraGameId> = new Set<ExtraGameId>(['reversi', 'checkers', 'dominoes']);
+
+/**
+ * Night version of a light skin for app-wide dark mode: deep background tinted
+ * with the skin's accent, light text, and pieces lifted so they stay visible.
+ * Dark skins are returned unchanged.
+ */
+export function toDarkArcadeSkin(skin: ArcadeSkin): ArcadeSkin {
+  if (skin.isDark) return skin;
+  const tint = skin.accent;
+  const keep = KEEP_BOARD.has(skin.game);
+  const liftPiece = (c: string) => (!keep && luminance(c) < 0.05 ? '#E5E9F0' : c);
+  const bg = mix('#0B0E15', tint, 0.09);
+  const surface = mix('#161A24', tint, 0.1);
+  return {
+    ...skin,
+    isDark: true,
+    bg,
+    surface,
+    surfaceAlt: keep ? skin.surfaceAlt : mix('#222837', tint, 0.16),
+    border: keep ? skin.border : mix('#2C3344', tint, 0.22),
+    text: '#F4F6FB',
+    textMuted: mix('#9AA3B5', tint, 0.15),
+    accent: brightenForDark(skin.accent, 0.16),
+    pieceA: liftPiece(skin.pieceA),
+    pieceB: liftPiece(skin.pieceB),
+    preview: [bg, surface, skin.accent],
+  };
 }

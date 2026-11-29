@@ -1,4 +1,4 @@
-import type { CardData, Rank, Suit } from '../../components/PlayingCard';
+import type { CardData, Rank, Suit } from '../../components/cards';
 
 /**
  * Pyramid solitaire.
@@ -238,10 +238,51 @@ export function solve(pyrRanks: number[], deckRanks: number[], budget = 15000): 
   return dfs(0, 0, 0, 1) ? true : exhausted ? null : false;
 }
 
-/** Deal a round, preferring one the solver proves winnable. */
-export function createPyramidGame(): PyramidState {
+/* ------------------------------- Difficulty -------------------------------- */
+
+export type PyramidDifficulty = 'easy' | 'normal';
+export const PYRAMID_DIFFICULTIES: readonly PyramidDifficulty[] = ['easy', 'normal'];
+
+/**
+ * A plain player with no lookahead: Kings first, then pairs inside the
+ * pyramid, then pairs with the waste, then draw / recycle. True if it wins.
+ */
+export function simplePlayerWins(start: PyramidState): boolean {
+  let state = start;
+  for (let step = 0; step < 400; step++) {
+    if (isWon(state)) return true;
+    const srcs = availableSources(state);
+    let next: PyramidState | null = null;
+    for (const s of srcs) {
+      next = removeKing(state, s);
+      if (next) break;
+    }
+    // Pyramid-only pairs first (b > a keeps the waste last in each pair).
+    for (let pass = 0; pass < 2 && !next; pass++) {
+      for (let a = 0; a < srcs.length && !next; a++) {
+        for (let b = a + 1; b < srcs.length && !next; b++) {
+          const usesWaste = srcs[a].kind === 'waste' || srcs[b].kind === 'waste';
+          if (usesWaste === (pass === 1)) next = removePair(state, srcs[a], srcs[b]);
+        }
+      }
+    }
+    if (!next && canDraw(state)) next = draw(state);
+    if (!next && canRecycle(state)) next = recycle(state);
+    if (!next) return false;
+    state = next;
+  }
+  return isWon(state);
+}
+
+/**
+ * Deal a round, preferring one the solver proves winnable. Easy deals are
+ * also ones the simple no-lookahead player wins.
+ */
+export function createPyramidGame(difficulty: PyramidDifficulty = 'normal'): PyramidState {
   let fallback: PyramidState | null = null;
-  for (let attempt = 0; attempt < 40; attempt++) {
+  let proven: PyramidState | null = null;
+  const attempts = difficulty === 'easy' ? 80 : 40;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const deck = shuffledDeck();
     const pyramid = deck.slice(0, PYRAMID_SIZE);
     const stock = deck.slice(PYRAMID_SIZE);
@@ -252,10 +293,13 @@ export function createPyramidGame(): PyramidState {
       pyramid.map((c) => c.rank),
       deckRanks
     );
-    if (verdict === true) return state;
+    if (verdict === true) {
+      if (difficulty === 'normal' || simplePlayerWins(state)) return state;
+      proven ??= state;
+    }
     if (verdict === null && !fallback) fallback = state;
   }
-  return fallback ?? createPyramidGameUnchecked();
+  return proven ?? fallback ?? createPyramidGameUnchecked();
 }
 
 function createPyramidGameUnchecked(): PyramidState {

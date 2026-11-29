@@ -1,4 +1,4 @@
-import { CardData, isRedSuit, Rank, Suit } from '../../components/PlayingCard';
+import { CardData, isRedSuit, Rank, Suit } from '../../components/cards';
 
 export const SUITS: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
 

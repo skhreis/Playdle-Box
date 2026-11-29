@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
+  Easing,
+  LayoutChangeEvent,
   Modal,
+  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -16,12 +19,17 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
 import { GameHeader } from '../../components/GameHeader';
-import { PlayingCard } from '../../components/PlayingCard';
+import { CardData, PlayingCard } from '../../components/PlayingCard';
+import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
+import { SlideCard } from '../../games/spades/SlideCard';
 import { VictoryModal } from '../../components/VictoryModal';
 import { NeedHintsModal } from '../../components/NeedHintsModal';
 import { DopamineBurst, DopamineEvent } from '../../components/DopamineBurst';
+import { useGameSetting } from '../../hooks/useGameSetting';
+import { useLocalText } from '../../hooks/useLocalText';
 import {
   chooseSmartCard,
+  Difficulty,
   createHeartsMatch,
   executePass,
   getLegalCards,
@@ -37,9 +45,37 @@ function didUserWinMatch(totalScores: number[]): boolean {
   return totalScores.slice(1).every((s) => totalScores[0] < s);
 }
 
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
+
 function heartsMatchCoins(won: boolean, targetScore: 50 | 100): number {
   if (!won) return 15;
   return targetScore === 100 ? 85 : 55;
+}
+
+/** Space above the hand so a selected (to pass) card can lift. */
+const HAND_PAD_TOP = 10;
+
+/**
+ * A card on the trick. Played by tap it pops in; dropped by a drag it is
+ * already in place, so it only eases from the carried size to its own.
+ */
+function TrickCard({ card, w, h, fromW }: { card: CardData; w: number; h: number; fromW?: number }) {
+  const [startW] = useState(fromW);
+  const [scale] = useState(() => new Animated.Value(startW ? startW / w : 1));
+  useEffect(() => {
+    if (!startW) return;
+    Animated.timing(scale, {
+      toValue: 1,
+      duration: 140,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
+  }, [scale, startW]);
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <PlayingCard card={card} width={w} height={h} animateEntrance={!startW} />
+    </Animated.View>
+  );
 }
 
 export default function HeartsScreen() {
@@ -58,7 +94,9 @@ export default function HeartsScreen() {
   } = usePlayer();
   const { recordGameCompleted, maybeShowInterstitial, showRewardedAd } = useAds();
 
+  const L = useLocalText();
   const [targetScore, setTargetScore] = useState<50 | 100>(50);
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('hearts.difficulty', 'medium', DIFFICULTIES);
   const [game, setGame] = useState<HeartsState>(() => createHeartsMatch(50));
   const [selectedPassIds, setSelectedPassIds] = useState<string[]>([]);
   const [hintCardId, setHintCardId] = useState<string | null>(null);
@@ -84,7 +122,7 @@ export default function HeartsScreen() {
   useEffect(() => {
     if (game.phase === 'playing' && game.currentPlayer !== 0) {
       const id = setTimeout(() => {
-        const chosen = chooseSmartCard(game, game.currentPlayer);
+        const chosen = chooseSmartCard(game, game.currentPlayer, difficulty);
         setGame((prev) => playCard(prev, prev.currentPlayer, chosen.id));
       }, 450);
       return () => clearTimeout(id);
@@ -115,7 +153,7 @@ export default function HeartsScreen() {
         clearTimeout(id);
       };
     }
-  }, [game, heartsSkin.accent, t, triggerHaptic]);
+  }, [difficulty, game, heartsSkin.accent, t, triggerHaptic]);
 
   // Record match completion once
   useEffect(() => {
@@ -165,6 +203,14 @@ export default function HeartsScreen() {
     return new Set(getLegalCards(game, 0).map((c) => c.id));
   }, [game]);
 
+  const myTurn = game.phase === 'playing' && game.currentPlayer === 0;
+
+  const playMyCard = (cardId: string) => {
+    triggerHaptic('light');
+    setHintCardId(null);
+    setGame((prev) => playCard(prev, 0, cardId));
+  };
+
   const handleCardPress = (cardId: string) => {
     if (game.phase === 'passing') {
       triggerHaptic('light');
@@ -176,17 +222,36 @@ export default function HeartsScreen() {
       return;
     }
 
-    if (game.phase === 'playing' && game.currentPlayer === 0 && legalIds.has(cardId)) {
-      triggerHaptic('light');
-      setHintCardId(null);
-      setGame((prev) => playCard(prev, 0, cardId));
-    }
+    if (myTurn && legalIds.has(cardId)) playMyCard(cardId);
+  };
+
+  // Drag a legal card into the trick centre to play it (like Solitaire).
+  const drag = useCardDrag<string, 'trick'>({
+    enabled: myTurn,
+    canDrop: (p) => myTurn && legalIds.has(p.source),
+    onDrop: (p) => playMyCard(p.source),
+    renderCard: (card, w, h) => <PlayingCard card={card} width={w} height={h} />,
+  });
+
+  const handleCardPressIn = (cardId: string, view: ViewRef) => {
+    if (!myTurn) return; // any card lifts; an illegal one glides back (like Solitaire)
+    const card = game.hands[0].find((c) => c.id === cardId);
+    if (card) drag.arm({ source: cardId, cards: [card] }, view);
+  };
+
+  // Hand row width and the centre of your trick slot (relative to the trick box).
+  const [handRowW, setHandRowW] = useState(0);
+  const [mySlot, setMySlot] = useState<{ x: number; y: number } | null>(null);
+  const onHandRowLayout = (e: LayoutChangeEvent) => setHandRowW(e.nativeEvent.layout.width);
+  const onMySlotLayout = (e: LayoutChangeEvent) => {
+    const { x, y, width: w, height: h } = e.nativeEvent.layout;
+    setMySlot({ x: x + w / 2, y: y + h / 2 });
   };
 
   const handleConfirmPass = () => {
     if (selectedPassIds.length !== 3) return;
     triggerHaptic('medium');
-    setGame((prev) => executePass(prev, selectedPassIds));
+    setGame((prev) => executePass(prev, selectedPassIds, ['medium', difficulty, difficulty, difficulty]));
     setSelectedPassIds([]);
   };
 
@@ -196,7 +261,8 @@ export default function HeartsScreen() {
       setNeedHintsOpen(true);
       return;
     }
-    const best = chooseSmartCard(game, 0);
+    // Hints use the strongest play
+    const best = chooseSmartCard(game, 0, 'hard');
     setHintCardId(best.id);
     triggerHaptic('medium');
   };
@@ -240,6 +306,23 @@ export default function HeartsScreen() {
   const handCardW = isLandscape ? Math.min(60, Math.floor((width - 40) / 13) + 6) : 50;
   const handCardH = Math.round(handCardW * 1.44);
 
+  // Hand fan: overlap the cards so the whole hand fits the dock (no scrolling).
+  const handCount = game.hands[0].length;
+  const handAvail = Math.max(handCardW, handRowW - 28);
+  const handStep =
+    handCount > 1 ? Math.min(handCardW - 6, (handAvail - handCardW) / (handCount - 1)) : 0;
+  const handStart = (handRowW - (handCardW + handStep * Math.max(0, handCount - 1))) / 2;
+
+  const renderTrickCard = (c: CardData) => (
+    <TrickCard
+      key={c.id}
+      card={c}
+      w={trickCardW}
+      h={trickCardH}
+      fromW={drag.landedIds.has(c.id) ? handCardW : undefined}
+    />
+  );
+
   return (
     <SafeAreaView
       style={[styles.safe, { backgroundColor: heartsSkin.tableBg }]}
@@ -248,6 +331,7 @@ export default function HeartsScreen() {
       <GameBackground game="hearts" accent={heartsSkin.accent} detail={heartsSkin.accentDark} baseColor={heartsSkin.tableBg} />
       <GameHeader
         title={t('hearts')}
+        tutorialGame="hearts"
         accentColor={heartsSkin.accent}
         darkText={isDarkSkin}
         onNewGame={() => startNewMatch(targetScore)}
@@ -284,231 +368,231 @@ export default function HeartsScreen() {
           </View>
         )}
       </View>
-
-      {/* Tabletop Arena */}
-      <View style={[styles.table, isLandscape && { paddingVertical: 2 }]}>
-        {/* North Player */}
-        <View style={styles.seatNorth}>
-          <View
-            style={[
-              styles.seatBadge,
-              isLandscape && { paddingVertical: 4, paddingHorizontal: 10 },
-              game.currentPlayer === 2 && game.phase === 'playing' && styles.seatActive,
-            ]}
+      <View
+        style={[
+          styles.modeBar,
+          isLandscape && { marginBottom: 2 },
+          isRTL && styles.rowReverse,
+        ]}
+      >
+        {DIFFICULTIES.map((d) => (
+          <Pressable
+            key={d}
+            accessibilityRole="button"
+            accessibilityState={{ selected: difficulty === d }}
+            onPress={() => {
+              if (d === difficulty) return;
+              setDifficulty(d);
+              startNewMatch(targetScore);
+            }}
+            style={[styles.modePill, difficulty === d && { backgroundColor: heartsSkin.accent }]}
           >
-            <Text style={styles.seatName}>{playerNames[2]}</Text>
-            <Text style={styles.seatScore}>
-              +{game.roundPoints[2]} • {game.totalScores[2]}
+            <Text style={[styles.modeText, difficulty === d && styles.modeTextActive]}>
+              {d === 'easy' ? L('Easy', 'سهل') : d === 'medium' ? L('Medium', 'متوسط') : L('Hard', 'صعب')}
             </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <DragArena drag={drag} style={styles.arena}>
+        {/* Tabletop Arena */}
+        <View style={[styles.table, isLandscape && { paddingVertical: 2 }]}>
+          {/* North Player */}
+          <View style={styles.seatNorth}>
+            <View
+              style={[
+                styles.seatBadge,
+                isLandscape && { paddingVertical: 4, paddingHorizontal: 10 },
+                game.currentPlayer === 2 && game.phase === 'playing' && styles.seatActive,
+              ]}
+            >
+              <Text style={styles.seatName}>{playerNames[2]}</Text>
+              <Text style={styles.seatScore}>
+                +{game.roundPoints[2]} • {game.totalScores[2]}
+              </Text>
+            </View>
+          </View>
+
+          {/* Middle Row: West, Trick Center, East */}
+          <View style={styles.middleRow}>
+            <View
+              style={[
+                styles.seatBadge,
+                game.currentPlayer === 1 && game.phase === 'playing' && styles.seatActive,
+              ]}
+            >
+              <Text style={styles.seatName}>{playerNames[1]}</Text>
+              <Text style={styles.seatScore}>
+                +{game.roundPoints[1]} • {game.totalScores[1]}
+              </Text>
+            </View>
+
+            {/* Center 4-card Trick Box: drop a card here to play it */}
+            <DropZone
+              drag={drag}
+              id="trick"
+              target="trick"
+              land={
+                mySlot
+                  ? { x: mySlot.x - handCardW / 2, y: mySlot.y - handCardH / 2 }
+                  : { x: 0, y: 0 }
+              }
+              highlightColor={heartsSkin.accent}
+              style={[
+                styles.trickCenter,
+                isLandscape && { minHeight: 132, flexDirection: 'row', gap: 10 },
+              ]}
+            >
+              {isLandscape ? (
+                // Sleek horizontal trick display in landscape so all 4 cards fit without crowding
+                [1, 2, 0, 3].map((seat) => {
+                  const c = trickBySeat(seat);
+                  return (
+                    <View
+                      key={seat}
+                      onLayout={seat === 0 ? onMySlotLayout : undefined}
+                      style={{
+                        width: trickCardW + 4,
+                        height: trickCardH + 4,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {c && renderTrickCard(c)}
+                    </View>
+                  );
+                })
+              ) : (
+                <>
+                  <View style={styles.trickNorthSlot}>
+                    {trickBySeat(2) && renderTrickCard(trickBySeat(2)!)}
+                  </View>
+
+                  <View style={styles.trickMidSlots}>
+                    <View style={styles.trickSideSlot}>
+                      {trickBySeat(1) && renderTrickCard(trickBySeat(1)!)}
+                    </View>
+                    <View style={styles.trickSideSlot}>
+                      {trickBySeat(3) && renderTrickCard(trickBySeat(3)!)}
+                    </View>
+                  </View>
+
+                  <View style={styles.trickSouthSlot} onLayout={onMySlotLayout}>
+                    {trickBySeat(0) && renderTrickCard(trickBySeat(0)!)}
+                  </View>
+                </>
+              )}
+            </DropZone>
+
+            <View
+              style={[
+                styles.seatBadge,
+                game.currentPlayer === 3 && game.phase === 'playing' && styles.seatActive,
+              ]}
+            >
+              <Text style={styles.seatName}>{playerNames[3]}</Text>
+              <Text style={styles.seatScore}>
+                +{game.roundPoints[3]} • {game.totalScores[3]}
+              </Text>
+            </View>
+          </View>
+
+          {/* Status Banner */}
+          <View style={[styles.statusBanner, isLandscape && { paddingVertical: 5 }]}>
+            {game.phase === 'passing' ? (
+              <Text style={styles.statusBannerText}>
+                {passPromptText} ({selectedPassIds.length}/3)
+              </Text>
+            ) : game.phase === 'playing' && game.currentPlayer === 0 ? (
+              <Text style={[styles.statusBannerText, { color: COLORS.games.hearts.dark }]}>
+                {t('yourTurn')}
+              </Text>
+            ) : (
+              <Text style={styles.statusBannerText}>
+                {playerNames[game.currentPlayer]} {t('waitingFor')}
+              </Text>
+            )}
           </View>
         </View>
 
-        {/* Middle Row: West, Trick Center, East */}
-        <View style={styles.middleRow}>
+        {/* Player Hand Dock */}
+        <View style={[styles.handDock, isLandscape && { paddingTop: 8, paddingBottom: 8 }]}>
           <View
             style={[
-              styles.seatBadge,
-              game.currentPlayer === 1 && game.phase === 'playing' && styles.seatActive,
+              styles.handHeader,
+              isLandscape && { marginBottom: 4 },
+              isRTL && styles.rowReverse,
             ]}
           >
-            <Text style={styles.seatName}>{playerNames[1]}</Text>
-            <Text style={styles.seatScore}>
-              +{game.roundPoints[1]} • {game.totalScores[1]}
-            </Text>
-          </View>
+            <View style={[styles.youScoreBadge, isRTL && styles.rowReverse]}>
+              <Text style={styles.youName}>{playerNames[0]}</Text>
+              <Text style={styles.youScore}>
+                {t('roundPoints')}: {game.roundPoints[0]} • {t('totalPoints')}: {game.totalScores[0]}
+              </Text>
+            </View>
 
-          {/* Center 4-card Trick Box */}
-          <View
-            style={[
-              styles.trickCenter,
-              isLandscape && { minHeight: 132, flexDirection: 'row', gap: 10 },
-            ]}
-          >
-            {isLandscape ? (
-              // Sleek horizontal trick display in landscape so all 4 cards fit without crowding
-              [1, 2, 0, 3].map((seat) => {
-                const c = trickBySeat(seat);
-                return (
-                  <View
-                    key={seat}
-                    style={{
-                      width: trickCardW + 4,
-                      height: trickCardH + 4,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    {c && (
-                      <PlayingCard
-                        key={c.id}
-                        card={c}
-                        width={trickCardW}
-                        height={trickCardH}
-                        animateEntrance
-                      />
-                    )}
-                  </View>
-                );
-              })
+            {game.phase === 'passing' ? (
+              <Pressable
+                disabled={selectedPassIds.length !== 3}
+                onPress={handleConfirmPass}
+                style={[
+                  styles.passBtn,
+                  selectedPassIds.length !== 3 && { opacity: 0.45 },
+                ]}
+              >
+                <Text style={styles.passBtnText}>{t('passCards')}</Text>
+              </Pressable>
             ) : (
-              <>
-                <View style={styles.trickNorthSlot}>
-                  {trickBySeat(2) && (
-                    <PlayingCard
-                      key={trickBySeat(2)!.id}
-                      card={trickBySeat(2)!}
-                      width={trickCardW}
-                      height={trickCardH}
-                      animateEntrance
-                    />
-                  )}
-                </View>
-
-                <View style={styles.trickMidSlots}>
-                  <View style={styles.trickSideSlot}>
-                    {trickBySeat(1) && (
-                      <PlayingCard
-                        key={trickBySeat(1)!.id}
-                        card={trickBySeat(1)!}
-                        width={trickCardW}
-                        height={trickCardH}
-                        animateEntrance
-                      />
-                    )}
-                  </View>
-                  <View style={styles.trickSideSlot}>
-                    {trickBySeat(3) && (
-                      <PlayingCard
-                        key={trickBySeat(3)!.id}
-                        card={trickBySeat(3)!}
-                        width={trickCardW}
-                        height={trickCardH}
-                        animateEntrance
-                      />
-                    )}
-                  </View>
-                </View>
-
-                <View style={styles.trickSouthSlot}>
-                  {trickBySeat(0) && (
-                    <PlayingCard
-                      key={trickBySeat(0)!.id}
-                      card={trickBySeat(0)!}
-                      width={trickCardW}
-                      height={trickCardH}
-                      animateEntrance
-                    />
-                  )}
-                </View>
-              </>
+              <Pressable
+                onPress={handleHint}
+                disabled={game.phase !== 'playing' || game.currentPlayer !== 0}
+                style={[
+                  styles.hintBtn,
+                  (game.phase !== 'playing' || game.currentPlayer !== 0) && { opacity: 0.45 },
+                ]}
+              >
+                <Ionicons name="bulb" size={16} color={COLORS.goldDark} />
+                <Text style={styles.hintBtnText}>{t('hint')}</Text>
+              </Pressable>
             )}
           </View>
 
+          {/* Fanned hand: overlaps to fit the width, closes gaps smoothly */}
           <View
-            style={[
-              styles.seatBadge,
-              game.currentPlayer === 3 && game.phase === 'playing' && styles.seatActive,
-            ]}
+            style={[styles.handRow, { height: handCardH + HAND_PAD_TOP + 6 }]}
+            onLayout={onHandRowLayout}
           >
-            <Text style={styles.seatName}>{playerNames[3]}</Text>
-            <Text style={styles.seatScore}>
-              +{game.roundPoints[3]} • {game.totalScores[3]}
-            </Text>
+            {handRowW > 0 &&
+              game.hands[0].map((card, idx) => {
+                const isPassSelected =
+                  game.phase === 'passing' && selectedPassIds.includes(card.id);
+                const isPlayable =
+                  game.phase === 'passing' || (myTurn && legalIds.has(card.id));
+                return (
+                  <SlideCard
+                    key={card.id}
+                    card={card}
+                    x={handStart + idx * handStep}
+                    y={HAND_PAD_TOP - (isPassSelected ? 8 : 0)}
+                    w={handCardW}
+                    h={handCardH}
+                    z={idx + 1}
+                    animateEntrance
+                    selected={isPassSelected}
+                    highlighted={hintCardId === card.id}
+                    disabled={!isPlayable}
+                    ringColor={COLORS.primary}
+                    cardBack={heartsSkin.cardBack}
+                    cardBackArt={heartsSkin.cardBackArt}
+                    onPress={handleCardPress}
+                    onPressIn={myTurn ? handleCardPressIn : undefined}
+                    hidden={drag.draggingIds.has(card.id)}
+                  />
+                );
+              })}
           </View>
         </View>
-
-        {/* Status Banner */}
-        <View style={[styles.statusBanner, isLandscape && { paddingVertical: 5 }]}>
-          {game.phase === 'passing' ? (
-            <Text style={styles.statusBannerText}>
-              {passPromptText} ({selectedPassIds.length}/3)
-            </Text>
-          ) : game.phase === 'playing' && game.currentPlayer === 0 ? (
-            <Text style={[styles.statusBannerText, { color: COLORS.games.hearts.dark }]}>
-              {t('yourTurn')}
-            </Text>
-          ) : (
-            <Text style={styles.statusBannerText}>
-              {playerNames[game.currentPlayer]} {t('waitingFor')}
-            </Text>
-          )}
-        </View>
-      </View>
-
-      {/* Player Hand Dock */}
-      <View style={[styles.handDock, isLandscape && { paddingTop: 8, paddingBottom: 8 }]}>
-        <View
-          style={[
-            styles.handHeader,
-            isLandscape && { marginBottom: 4 },
-            isRTL && styles.rowReverse,
-          ]}
-        >
-          <View style={[styles.youScoreBadge, isRTL && styles.rowReverse]}>
-            <Text style={styles.youName}>{playerNames[0]}</Text>
-            <Text style={styles.youScore}>
-              {t('roundPoints')}: {game.roundPoints[0]} • {t('totalPoints')}: {game.totalScores[0]}
-            </Text>
-          </View>
-
-          {game.phase === 'passing' ? (
-            <Pressable
-              disabled={selectedPassIds.length !== 3}
-              onPress={handleConfirmPass}
-              style={[
-                styles.passBtn,
-                selectedPassIds.length !== 3 && { opacity: 0.45 },
-              ]}
-            >
-              <Text style={styles.passBtnText}>{t('passCards')}</Text>
-            </Pressable>
-          ) : (
-            <Pressable
-              onPress={handleHint}
-              disabled={game.phase !== 'playing' || game.currentPlayer !== 0}
-              style={[
-                styles.hintBtn,
-                (game.phase !== 'playing' || game.currentPlayer !== 0) && { opacity: 0.45 },
-              ]}
-            >
-              <Ionicons name="bulb" size={16} color={COLORS.goldDark} />
-              <Text style={styles.hintBtnText}>{t('hint')}</Text>
-            </Pressable>
-          )}
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.handScroll,
-            isLandscape && { flexGrow: 1, justifyContent: 'center', paddingTop: 6 },
-          ]}
-        >
-          {game.hands[0].map((card, idx) => {
-            const isPassSelected =
-              game.phase === 'passing' && selectedPassIds.includes(card.id);
-            const isPlayable =
-              game.phase === 'passing' ||
-              (game.phase === 'playing' && game.currentPlayer === 0 && legalIds.has(card.id));
-            const isLast = idx === game.hands[0].length - 1;
-
-            return (
-              <View key={card.id} style={!isLast && styles.handCardWrap}>
-                <PlayingCard
-                  card={card}
-                  width={handCardW}
-                  height={handCardH}
-                  selected={isPassSelected}
-                  highlighted={hintCardId === card.id}
-                  disabled={!isPlayable}
-                  onPress={() => handleCardPress(card.id)}
-                />
-              </View>
-            );
-          })}
-        </ScrollView>
-      </View>
+      </DragArena>
 
       {/* Round End Summary Modal */}
       <Modal
@@ -697,16 +781,8 @@ const styles = StyleSheet.create({
   },
   hintBtnText: { fontSize: 12, fontWeight: '800', color: COLORS.goldDark },
 
-  handScroll: {
-    paddingLeft: 14,
-    paddingRight: 20,
-    paddingTop: 10,
-    paddingBottom: 6,
-    alignItems: 'center',
-  },
-  handCardWrap: {
-    marginRight: -6,
-  },
+  arena: { flex: 1 },
+  handRow: { alignSelf: 'stretch' },
 
   modalBackdrop: {
     flex: 1,

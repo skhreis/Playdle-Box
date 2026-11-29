@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import { RADIUS } from '../../theme';
-import { FlightLayer, nextFlightKey, Point, useFlights } from '../pyramid/CardFx';
+import { FlightLayer, nextFlightKey, Point, TouchCard, useFlights } from '../pyramid/CardFx';
 import {
   canPlay,
   createTriPeaksGame,
@@ -20,6 +22,8 @@ import {
   play,
   SLOTS,
   TABLEAU_SIZE,
+  TRIPEAKS_DIFFICULTIES,
+  TriPeaksDifficulty,
   TriPeaksState,
 } from './engine';
 
@@ -30,7 +34,13 @@ export default function TriPeaksScreen() {
   const L = useLocalText();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [game, setGame] = useState<TriPeaksState>(createTriPeaksGame);
+  const [difficulty, setDifficulty, difficultyLoaded] = useGameSetting<TriPeaksDifficulty>(
+    'tripeaks.difficulty',
+    'normal',
+    TRIPEAKS_DIFFICULTIES
+  );
+  const [game, setGame] = useState<TriPeaksState>(() => createTriPeaksGame('normal'));
+  const [dealtFor, setDealtFor] = useState<TriPeaksDifficulty>('normal');
   const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
@@ -38,12 +48,24 @@ export default function TriPeaksScreen() {
     secondsRef.current = seconds;
   }, [seconds]);
 
-  const newGame = useCallback(() => {
+  const newGame = useCallback((d: TriPeaksDifficulty) => {
     roundToken.current += 1;
-    setGame(createTriPeaksGame());
+    setGame(createTriPeaksGame(d));
+    setDealtFor(d);
     setResult(null);
     setRoundKey((k) => k + 1);
   }, []);
+
+  // The saved difficulty loads after the first deal: re-deal if nothing was played yet.
+  const [settingApplied, setSettingApplied] = useState(false);
+  if (difficultyLoaded && !settingApplied) {
+    setSettingApplied(true);
+    const untouched = game.waste.length === 1 && game.stock.length === 23;
+    if (difficulty !== dealtFor && untouched) {
+      setGame(createTriPeaksGame(difficulty));
+      setDealtFor(difficulty);
+    }
+  }
 
   const commit = useCallback(
     (next: TriPeaksState) => {
@@ -78,7 +100,7 @@ export default function TriPeaksScreen() {
     <ArcadeShell
       game="tripeaks"
       roundKey={roundKey}
-      onNewGame={newGame}
+      onNewGame={() => newGame(difficulty)}
       result={result}
       hud={
         <>
@@ -92,6 +114,25 @@ export default function TriPeaksScreen() {
             highlight={game.streak >= 5}
           />
         </>
+      }
+      controls={
+        <View style={styles.row}>
+          {TRIPEAKS_DIFFICULTIES.map((d) => (
+            <ArcadeButton
+              key={d}
+              skin={skin}
+              icon={d === 'easy' ? 'leaf-outline' : 'triangle-outline'}
+              label={d === 'easy' ? L('Easy', 'سهل') : L('Classic', 'كلاسيكي')}
+              variant="secondary"
+              active={difficulty === d}
+              onPress={() => {
+                if (d === difficulty) return;
+                setDifficulty(d);
+                newGame(d);
+              }}
+            />
+          ))}
+        </View>
       }
     >
       {({ width, height, celebrate }) => (
@@ -189,7 +230,9 @@ const TableauCard = React.memo(function TableauCard({
   z,
   skin,
   shakeKey,
+  hidden,
   onPress,
+  onPressIn,
 }: {
   card: CardData;
   index: number;
@@ -200,7 +243,10 @@ const TableauCard = React.memo(function TableauCard({
   z: number;
   skin: ArcadeSkin;
   shakeKey: number;
+  /** Being carried by a drag (the drag overlay draws it). */
+  hidden: boolean;
   onPress?: (index: number) => void;
+  onPressIn?: (index: number, view: ViewRef) => void;
 }) {
   const [shownUp, setShownUp] = useState(card.faceUp !== false);
   const [flip] = useState(() => new Animated.Value(1));
@@ -237,6 +283,7 @@ const TableauCard = React.memo(function TableauCard({
 
   const shown = shownUp ? card : { ...card, faceUp: false };
   const press = onPress && shownUp ? () => onPress(index) : undefined;
+  const pressIn = onPressIn && shownUp ? (view: ViewRef) => onPressIn(index, view) : undefined;
 
   return (
     <Animated.View
@@ -253,13 +300,14 @@ const TableauCard = React.memo(function TableauCard({
         },
       ]}
     >
-      <PlayingCard
+      <TouchCard
         card={shown}
         width={cw}
         height={ch}
-        cardBackColors={skin.cardBack}
-        cardBackArt={skin.cardBackArt}
+        skin={skin}
+        hidden={hidden}
         onPress={press}
+        onPressIn={pressIn}
       />
     </Animated.View>
   );
@@ -293,6 +341,19 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
   const { flights, add, finish } = useFlights();
   const [shake, setShake] = useState<{ index: number; n: number }>({ index: -1, n: 0 });
 
+  /** Play tableau card i onto the waste; `fly` animates it there (taps). */
+  const playCard = (i: number, fly: boolean) => {
+    const next = play(game, i);
+    if (!next) return;
+    const card = game.tableau[i]!;
+    if (fly) add({ key: nextFlightKey('play'), card, from: slotCenter(geo, i), to: geo.waste, mode: 'fly' });
+    triggerHaptic(next.streak >= 5 ? 'medium' : 'light');
+    if (isWon(next)) celebrate(L('All peaks cleared!', 'أزيلت كل القمم!'), skin.success);
+    else if (i < 3) celebrate(L('Peak cleared!', 'قمة مكتملة!'));
+    else if (next.streak >= 5) celebrate(L(`Streak x${next.streak}!`, `سلسلة x${next.streak}!`));
+    onCommit(next);
+  };
+
   const tapCard = (i: number) => {
     if (disabled) return;
     if (!canPlay(game, i)) {
@@ -300,15 +361,29 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
       setShake((s) => ({ index: i, n: s.n + 1 }));
       return;
     }
-    const next = play(game, i);
-    if (!next) return;
-    const card = game.tableau[i]!;
-    add({ key: nextFlightKey('play'), card, from: slotCenter(geo, i), to: geo.waste, mode: 'fly' });
-    triggerHaptic(next.streak >= 5 ? 'medium' : 'light');
-    if (isWon(next)) celebrate(L('All peaks cleared!', 'أزيلت كل القمم!'), skin.success);
-    else if (i < 3) celebrate(L('Peak cleared!', 'قمة مكتملة!'));
-    else if (next.streak >= 5) celebrate(L(`Streak x${next.streak}!`, `سلسلة x${next.streak}!`));
-    onCommit(next);
+    playCard(i, true);
+  };
+
+  // Drag an exposed card onto the waste: it glides in there, so no extra flight.
+  const drag = useCardDrag<number, 'waste'>({
+    enabled: !disabled,
+    canDrop: (p) => canPlay(game, p.source),
+    onDrop: (p) => playCard(p.source, false),
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
+  const armCard = (i: number, view: ViewRef) => {
+    const card = game.tableau[i];
+    if (disabled || !card || !isExposed(game.tableau, i)) return;
+    drag.arm({ source: i, cards: [card] }, view);
   };
 
   const tapStock = () => {
@@ -332,7 +407,7 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
   const stockEmpty = game.stock.length === 0;
 
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {Array.from({ length: TABLEAU_SIZE }, (_, i) => {
         const card = game.tableau[i];
         if (!card) return null;
@@ -350,7 +425,9 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
             z={SLOTS[i].row + 1}
             skin={skin}
             shakeKey={shake.index === i ? shake.n : 0}
+            hidden={drag.draggingIds.has(card.id)}
             onPress={exposed && !disabled ? tapCard : undefined}
+            onPressIn={exposed && !disabled ? armCard : undefined}
           />
         );
       })}
@@ -397,12 +474,27 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
       </View>
 
       <FlightLayer flights={flights} width={cw} height={ch} skin={skin} onDone={finish} />
-    </View>
+
+      {/* Drop target: the waste pile, landing right on its top card */}
+      <DropZone
+        drag={drag}
+        id="waste"
+        target="waste"
+        highlightColor={skin.accent}
+        style={[
+          styles.abs,
+          styles.dropLayer,
+          { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2, width: cw, height: ch },
+        ]}
+      />
+    </DragArena>
   );
 });
 
 const styles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   abs: { position: 'absolute' },
+  dropLayer: { zIndex: 800 },
   emptySlot: {
     borderWidth: 1.5,
     borderStyle: 'dashed',

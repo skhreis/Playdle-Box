@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
 import { PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import { RADIUS } from '../../theme';
-import { FlightLayer, Flight, nextFlightKey, Point, useFlights } from './CardFx';
+import { FlightLayer, Flight, nextFlightKey, Point, TouchCard, useFlights } from './CardFx';
 import {
   canDraw,
   canRecycle,
@@ -21,8 +23,10 @@ import {
   isExposed,
   isWon,
   MAX_PASSES,
+  PYRAMID_DIFFICULTIES,
   PYRAMID_ROWS,
   PYRAMID_SIZE,
+  PyramidDifficulty,
   PyramidState,
   recycle,
   removeKing,
@@ -43,7 +47,13 @@ export default function PyramidScreen() {
   const L = useLocalText();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [game, setGame] = useState<PyramidState>(createPyramidGame);
+  const [difficulty, setDifficulty, difficultyLoaded] = useGameSetting<PyramidDifficulty>(
+    'pyramid.difficulty',
+    'normal',
+    PYRAMID_DIFFICULTIES
+  );
+  const [game, setGame] = useState<PyramidState>(() => createPyramidGame('normal'));
+  const [dealtFor, setDealtFor] = useState<PyramidDifficulty>('normal');
   const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
@@ -51,12 +61,24 @@ export default function PyramidScreen() {
     secondsRef.current = seconds;
   }, [seconds]);
 
-  const newGame = useCallback(() => {
+  const newGame = useCallback((d: PyramidDifficulty) => {
     roundToken.current += 1;
-    setGame(createPyramidGame());
+    setGame(createPyramidGame(d));
+    setDealtFor(d);
     setResult(null);
     setRoundKey((k) => k + 1);
   }, []);
+
+  // The saved difficulty loads after the first deal: re-deal if nothing was played yet.
+  const [settingApplied, setSettingApplied] = useState(false);
+  if (difficultyLoaded && !settingApplied) {
+    setSettingApplied(true);
+    const untouched = game.removed === 0 && game.waste.length === 0 && game.pass === 1;
+    if (difficulty !== dealtFor && untouched) {
+      setGame(createPyramidGame(difficulty));
+      setDealtFor(difficulty);
+    }
+  }
 
   const commit = useCallback(
     (next: PyramidState) => {
@@ -93,7 +115,7 @@ export default function PyramidScreen() {
     <ArcadeShell
       game="pyramid"
       roundKey={roundKey}
-      onNewGame={newGame}
+      onNewGame={() => newGame(difficulty)}
       result={result}
       hud={
         <>
@@ -106,6 +128,25 @@ export default function PyramidScreen() {
             value={`${game.pass}/${MAX_PASSES}`}
           />
         </>
+      }
+      controls={
+        <View style={styles.row}>
+          {PYRAMID_DIFFICULTIES.map((d) => (
+            <ArcadeButton
+              key={d}
+              skin={skin}
+              icon={d === 'easy' ? 'leaf-outline' : 'triangle-outline'}
+              label={d === 'easy' ? L('Easy', 'سهل') : L('Classic', 'كلاسيكي')}
+              variant="secondary"
+              active={difficulty === d}
+              onPress={() => {
+                if (d === difficulty) return;
+                setDifficulty(d);
+                newGame(d);
+              }}
+            />
+          ))}
+        </View>
       }
     >
       {({ width, height, celebrate }) => (
@@ -196,6 +237,13 @@ function sameSource(a: Source, b: Source): boolean {
   if (a.kind === 'waste' || b.kind === 'waste') return a.kind === b.kind;
   return a.index === b.index;
 }
+
+/** Stable drop targets (one per pyramid slot, plus the waste top). */
+const SLOT_TARGETS: Source[] = Array.from({ length: PYRAMID_SIZE }, (_, index) => ({
+  kind: 'pyramid',
+  index,
+}));
+const WASTE_TARGET: Source = { kind: 'waste' };
 
 function rowCleared(state: PyramidState, row: number): boolean {
   for (let c = 0; c <= row; c++) if (state.pyramid[slotIndex(row, c)]) return false;
@@ -303,6 +351,42 @@ const PyramidBoard = React.memo(function PyramidBoard({
     }
   };
 
+  // Drag a card onto a partner summing to 13: both pop where it landed.
+  const drag = useCardDrag<Source, Source>({
+    enabled: !disabled,
+    canDrop: (p, to) => !sameSource(p.source, to) && removePair(game, p.source, to) !== null,
+    onDrop: (p, to) => {
+      const next = removePair(game, p.source, to);
+      if (!next) return;
+      const at = centerOf(to);
+      const list: Flight[] = [];
+      for (const s of [to, p.source]) {
+        const card = cardAt(game, s);
+        if (card) list.push({ key: nextFlightKey('pop'), card, from: at, mode: 'pop' });
+      }
+      add(list);
+      triggerHaptic('medium');
+      setSelected(null);
+      afterRemoval(next);
+    },
+    onPickUp: () => setSelected(null),
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
+  const armCard = (src: Source, view: ViewRef) => {
+    if (disabled || !isAvailable(game, src)) return;
+    const card = cardAt(game, src);
+    if (card) drag.arm({ source: src, cards: [card] }, view);
+  };
+
   const flyingIds = new Set(flights.filter((f) => f.mode === 'fly').map((f) => f.card.id));
   let wasteTop: { card: (typeof game.waste)[number]; isTop: boolean } | null = null;
   for (let i = game.waste.length - 1; i >= 0; i--) {
@@ -311,32 +395,36 @@ const PyramidBoard = React.memo(function PyramidBoard({
       break;
     }
   }
+  const wasteDragged = !!wasteTop && drag.draggingIds.has(wasteTop.card.id);
+  const wasteUnder = wasteDragged && game.waste.length > 1 ? game.waste[game.waste.length - 2] : null;
 
   const { cw, ch } = geo;
   const recyclesLeft = MAX_PASSES - game.pass;
   const stockEmpty = game.stock.length === 0;
 
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {Array.from({ length: PYRAMID_SIZE }, (_, i) => {
         const card = game.pyramid[i];
         if (!card) return null;
         const c = slotCenter(geo, i);
         const exposed = isExposed(game.pyramid, i);
         const isSel = selected?.kind === 'pyramid' && selected.index === i;
+        const live = exposed && !disabled;
         return (
           <View
             key={card.id}
             style={[styles.abs, { left: c.x - cw / 2, top: c.y - ch / 2, zIndex: slotRowCol(i).row + 1 }]}
           >
-            <PlayingCard
+            <TouchCard
               card={card}
               width={cw}
               height={ch}
+              skin={skin}
               selected={isSel}
-              cardBackColors={skin.cardBack}
-              cardBackArt={skin.cardBackArt}
-              onPress={exposed && !disabled ? () => tap({ kind: 'pyramid', index: i }) : undefined}
+              hidden={drag.draggingIds.has(card.id)}
+              onPress={live ? () => tap(SLOT_TARGETS[i]) : undefined}
+              onPressIn={live ? (view) => armCard(SLOT_TARGETS[i], view) : undefined}
             />
           </View>
         );
@@ -384,15 +472,28 @@ const PyramidBoard = React.memo(function PyramidBoard({
 
       {/* Waste */}
       <View style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2 }]}>
+        {wasteUnder && (
+          <View style={styles.abs}>
+            <PlayingCard
+              card={wasteUnder}
+              width={cw}
+              height={ch}
+              cardBackColors={skin.cardBack}
+              cardBackArt={skin.cardBackArt}
+            />
+          </View>
+        )}
         {wasteTop ? (
-          <PlayingCard
+          <TouchCard
+            key={wasteTop.card.id}
             card={wasteTop.card}
             width={cw}
             height={ch}
+            skin={skin}
             selected={selected?.kind === 'waste'}
-            cardBackColors={skin.cardBack}
-            cardBackArt={skin.cardBackArt}
-            onPress={wasteTop.isTop && !disabled ? () => tap({ kind: 'waste' }) : undefined}
+            hidden={wasteDragged}
+            onPress={wasteTop.isTop && !disabled ? () => tap(WASTE_TARGET) : undefined}
+            onPressIn={wasteTop.isTop && !disabled ? (view) => armCard(WASTE_TARGET, view) : undefined}
           />
         ) : (
           <View
@@ -405,12 +506,43 @@ const PyramidBoard = React.memo(function PyramidBoard({
       </View>
 
       <FlightLayer flights={flights} width={cw} height={ch} skin={skin} onDone={finish} />
-    </View>
+
+      {/* Drop targets: every exposed card and the waste top, landing right on it */}
+      {SLOT_TARGETS.map((t, i) => {
+        if (!isExposed(game.pyramid, i)) return null;
+        const c = slotCenter(geo, i);
+        return (
+          <DropZone
+            key={`drop${i}`}
+            drag={drag}
+            id={`slot${i}`}
+            target={t}
+            highlightColor={skin.accent}
+            style={[styles.abs, styles.dropLayer, { left: c.x - cw / 2, top: c.y - ch / 2, width: cw, height: ch }]}
+          />
+        );
+      })}
+      {wasteTop?.isTop && (
+        <DropZone
+          drag={drag}
+          id="waste"
+          target={WASTE_TARGET}
+          highlightColor={skin.accent}
+          style={[
+            styles.abs,
+            styles.dropLayer,
+            { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2, width: cw, height: ch },
+          ]}
+        />
+      )}
+    </DragArena>
   );
 });
 
 const styles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   abs: { position: 'absolute' },
+  dropLayer: { zIndex: 800 },
   emptySlot: {
     borderWidth: 1.5,
     borderStyle: 'dashed',

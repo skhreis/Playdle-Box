@@ -1,9 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
-import { Platform } from 'react-native';
+import { Platform, useColorScheme } from 'react-native';
 import { TranslationKey } from '../i18n/translations';
 import {
+  Appearance,
   AppThemeId,
   AppThemePalette,
   CrosswordSkin,
@@ -13,8 +14,8 @@ import {
   getHeartsSkin,
   getSolitaireSkin,
   getSudokuSkin,
-  getThemeById,
   HeartsSkin,
+  resolveTheme,
   SHOP_AD_DAILY_REWARDS,
   SolitaireSkin,
   SudokuSkin,
@@ -51,6 +52,8 @@ export interface PlayerState {
   lastActiveDate: string | null;
   dailyBonusClaimedDate: string | null;
   hapticsEnabled: boolean;
+  /** Light / dark mode: follow the phone, or force one. */
+  appearance: Appearance;
   questsDate: string;
   quests: DailyQuest[];
   stats: Record<GameId, GameStats>;
@@ -127,6 +130,7 @@ function createInitialPlayerState(): PlayerState {
     lastActiveDate: today,
     dailyBonusClaimedDate: null,
     hapticsEnabled: true,
+    appearance: 'system',
     questsDate: today,
     quests: createDailyQuests(),
     stats: createEmptyStats(),
@@ -147,7 +151,10 @@ interface PlayerContextValue {
   xpInLevel: number;
   xpForNextLevel: number;
   canClaimDailyBonus: boolean;
+  /** The theme to draw with (already in its dark form when dark mode is on). */
   activeTheme: AppThemePalette;
+  isDarkMode: boolean;
+  setAppearance: (appearance: Appearance) => void;
   solitaireSkin: SolitaireSkin;
   sudokuSkin: SudokuSkin;
   crosswordSkin: CrosswordSkin;
@@ -428,6 +435,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const setAppearance = useCallback((appearance: Appearance) => {
+    setState((prev) => ({ ...prev, appearance }));
+  }, []);
+
   const toggleHaptics = useCallback(() => {
     setState((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }));
   }, []);
@@ -463,9 +474,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const xpInLevel = state.xp % xpForNextLevel;
   const canClaimDailyBonus = state.dailyBonusClaimedDate !== getTodayKey();
 
+  const systemScheme = useColorScheme();
+  const isDarkMode =
+    state.appearance === 'dark' || (state.appearance === 'system' && systemScheme === 'dark');
   const activeTheme = useMemo(
-    () => getThemeById(state.equippedThemeId),
-    [state.equippedThemeId]
+    () => resolveTheme(state.equippedThemeId, isDarkMode),
+    [state.equippedThemeId, isDarkMode]
   );
   const solitaireSkin = useMemo(
     () => getSolitaireSkin(state.equippedSkins.solitaire),
@@ -493,6 +507,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         xpForNextLevel,
         canClaimDailyBonus,
         activeTheme,
+        isDarkMode,
+        setAppearance,
         solitaireSkin,
         sudokuSkin,
         crosswordSkin,

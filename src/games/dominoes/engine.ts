@@ -26,7 +26,11 @@ export interface RoundState {
   /** Tile that must open the round (highest double), or null once played. */
   opener: number | null;
   lastPlayed: number | null;
+  /** Public information: per player, the end numbers they have passed on (so hold none of). */
+  passedOn: number[][];
 }
+
+export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export const TARGET_SCORE = 100;
 
@@ -87,6 +91,7 @@ export function deal(players: number): RoundState {
     passes: 0,
     opener: openTile ? (openTile as Tile).id : null,
     lastPlayed: null,
+    passedOn: hands.map(() => []),
   };
 }
 
@@ -114,7 +119,7 @@ export function play(state: RoundState, tileId: number, end: End): RoundState {
   const player = state.current;
   const hand = state.hands[player];
   const tile = hand.find((t) => t.id === tileId);
-  if (!tile) return state;
+  if (!tile || !playableEnds(state, tile).includes(end)) return state;
   const ends = lineEnds(state.line);
   let placed: Placed;
   if (!ends) {
@@ -133,11 +138,24 @@ export function play(state: RoundState, tileId: number, end: End): RoundState {
     passes: 0,
     opener: null,
     lastPlayed: tileId,
+    passedOn: state.passedOn ?? hands.map(() => []),
   };
 }
 
 export function pass(state: RoundState): RoundState {
-  return { ...state, current: (state.current + 1) % state.hands.length, passes: state.passes + 1 };
+  const ends = lineEnds(state.line);
+  let passedOn = state.passedOn ?? state.hands.map(() => []);
+  if (ends) {
+    const mine = passedOn[state.current] ?? [];
+    const add = [ends.left, ends.right].filter((v, i, a) => a.indexOf(v) === i && !mine.includes(v));
+    if (add.length) passedOn = passedOn.map((l, p) => (p === state.current ? [...mine, ...add] : l));
+  }
+  return {
+    ...state,
+    passedOn,
+    current: (state.current + 1) % state.hands.length,
+    passes: state.passes + 1,
+  };
 }
 
 export interface RoundOutcome {
@@ -167,8 +185,104 @@ export function roundOutcome(state: RoundState): RoundOutcome | null {
   return { winner, points, blocked: true };
 }
 
-/** AI: play the heaviest playable tile. */
-export function aiChoice(state: RoundState): { tileId: number; end: End } | null {
+/** Ends of the line after playing `tile` on `end`. */
+function endsAfter(state: RoundState, tile: Tile, end: End): { left: number; right: number } {
+  const ends = lineEnds(state.line);
+  if (!ends) return { left: tile.a, right: tile.b };
+  if (end === 'left') return { left: tile.a === ends.left ? tile.b : tile.a, right: ends.right };
+  return { left: ends.left, right: tile.b === ends.right ? tile.a : tile.b };
+}
+
+function legalPlays(state: RoundState): { tile: Tile; end: End }[] {
+  const out: { tile: Tile; end: End }[] = [];
+  for (const t of state.hands[state.current]) {
+    const ends = playableEnds(state, t);
+    // Both ends showing the same number give the same result: try one
+    const le = lineEnds(state.line);
+    const same = le && le.left === le.right;
+    for (const end of same ? ends.slice(0, 1) : ends) out.push({ tile: t, end });
+  }
+  return out;
+}
+
+/**
+ * Hard: scores every legal play. It keeps tiles it can still play on the new
+ * ends (and a spread of numbers), plays doubles and heavy tiles early, and
+ * blocks: it steers the ends towards numbers the next players have passed on,
+ * or numbers that are mostly accounted for in its own hand and on the table.
+ */
+function hardChoice(state: RoundState): { tileId: number; end: End } | null {
+  const plays = legalPlays(state);
+  if (!plays.length) return null;
+  if (plays.length === 1) return { tileId: plays[0].tile.id, end: plays[0].end };
+  const me = state.current;
+  const n = state.hands.length;
+  const passedOn = state.passedOn ?? state.hands.map(() => []);
+  const visible = new Array(7).fill(0);
+  for (const pl of state.line) {
+    visible[pl.tile.a]++;
+    if (pl.tile.b !== pl.tile.a) visible[pl.tile.b]++;
+  }
+  let best = plays[0];
+  let bestScore = -Infinity;
+  for (const pl of plays) {
+    const rest = state.hands[me].filter((t) => t.id !== pl.tile.id);
+    if (!rest.length) return { tileId: pl.tile.id, end: pl.end };
+    const e = endsAfter(state, pl.tile, pl.end);
+    const fits = (t: Tile) => t.a === e.left || t.b === e.left || t.a === e.right || t.b === e.right;
+    const followUps = rest.filter(fits).length;
+    const numbers = new Set(rest.flatMap((t) => [t.a, t.b])).size;
+    let score = pips(pl.tile) * 1.2 + (isDouble(pl.tile) ? 4 : 0) + followUps * 3 + numbers * 1.2;
+    if (followUps === 0) score -= 6;
+    // Blocking: hurt the players who move next
+    for (let k = 1; k < n; k++) {
+      const q = (me + k) % n;
+      const w = k === 1 ? 1.6 : 1 / k;
+      const lacks = passedOn[q] ?? [];
+      const l = lacks.includes(e.left);
+      const r = lacks.includes(e.right);
+      if (l && r) score += 9 * w;
+      else if (l || r) score += 2 * w;
+    }
+    // Ends on numbers that are mostly out of other hands
+    const mineAfter = new Array(7).fill(0);
+    for (const t of rest) {
+      mineAfter[t.a]++;
+      if (t.b !== t.a) mineAfter[t.b]++;
+    }
+    const vis = visible.slice();
+    vis[pl.tile.a]++;
+    if (pl.tile.b !== pl.tile.a) vis[pl.tile.b]++;
+    for (const v of e.left === e.right ? [e.left] : [e.left, e.right]) {
+      const othersLeft = 7 - vis[v] - mineAfter[v];
+      if (mineAfter[v] > 0) score += (7 - othersLeft) * 0.6;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = pl;
+    }
+  }
+  return { tileId: best.tile.id, end: best.end };
+}
+
+/**
+ * AI move for the current player, or null when it must pass.
+ * Easy plays a random legal tile; medium plays the heaviest playable tile;
+ * hard plans for follow-ups and blocking (see `hardChoice`).
+ */
+export function aiChoice(state: RoundState, difficulty: Difficulty = 'medium'): { tileId: number; end: End } | null {
+  if (difficulty === 'hard') return hardChoice(state);
+  if (difficulty === 'easy') {
+    const plays = legalPlays(state);
+    if (!plays.length) return null;
+    const pl = plays[Math.floor(Math.random() * plays.length)];
+    return { tileId: pl.tile.id, end: pl.end };
+  }
+  return mediumChoice(state);
+}
+
+/** Medium: play the heaviest playable tile. */
+function mediumChoice(state: RoundState): { tileId: number; end: End } | null {
   const hand = state.hands[state.current];
   let best: { tileId: number; end: End; weight: number } | null = null;
   for (const t of hand) {

@@ -1,12 +1,16 @@
 import React from 'react';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 
 export default function TabsLayout() {
   const { t } = useLanguage();
   const { activeTheme } = usePlayer();
+  // Android draws apps edge to edge: leave room for the phone's own
+  // navigation bar (gesture handle or back/home/recents buttons).
+  const { bottom } = useSafeAreaInsets();
 
   return (
     <Tabs
@@ -17,8 +21,8 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: activeTheme.tabBarBg,
           borderTopColor: activeTheme.border,
-          height: 62,
-          paddingBottom: 8,
+          height: 62 + bottom,
+          paddingBottom: 8 + bottom,
           paddingTop: 6,
         },
         tabBarLabelStyle: {

@@ -8,7 +8,8 @@
  *
  * Deals are always solvable: tiles are dealt by simulating a full clearance.
  * Two random free positions are taken off the full layout at a time and given
- * a matching pair, so the reverse of that order is a guaranteed solution.
+ * a matching pair, so that same removal order is a guaranteed solution (kept
+ * in `solution`).
  */
 
 export type LayoutId = 'full' | 'quick';
@@ -32,6 +33,8 @@ export interface Deal {
   above: number[][];
   left: number[][];
   right: number[][];
+  /** A clearance order (pairs of tile indexes) that is known to work. */
+  solution: [number, number][];
 }
 
 /* --------------------------------- Layouts -------------------------------- */
@@ -210,6 +213,7 @@ export function createDeal(layout: LayoutId, transposed: boolean): Deal {
     const pairs = pairsFor(layout);
     const faces: string[] = new Array(slots.length).fill('');
     const present = slots.map(() => true);
+    const solution: [number, number][] = [];
     let ok = true;
     for (const [fa, fb] of pairs) {
       const free: number[] = [];
@@ -224,6 +228,7 @@ export function createDeal(layout: LayoutId, transposed: boolean): Deal {
       faces[b] = fb;
       present[a] = false;
       present[b] = false;
+      solution.push([a, b]);
     }
     if (!ok) continue;
     return {
@@ -231,6 +236,7 @@ export function createDeal(layout: LayoutId, transposed: boolean): Deal {
       transposed,
       tiles: slots.map((s, i) => ({ ...s, id: i, face: faces[i] })),
       ...n,
+      solution,
     };
   }
   throw new Error('Could not deal a mahjong layout');

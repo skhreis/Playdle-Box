@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
+import { CardDrag, DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
-import { CardData, SUIT_SYMBOLS } from '../../components/PlayingCard';
+import { CardData, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
@@ -17,6 +18,7 @@ import {
   foundationCount,
   FreeCellState,
   freeCellScore,
+  cardsFrom,
   hasLegalMove,
   isAltRun,
   isWon,
@@ -59,6 +61,37 @@ function locate(state: FreeCellState, id: string): Location | null {
   return null;
 }
 
+/** A pile a card can be dropped on (foundations are told apart by suit slot). */
+type DropTarget =
+  | { kind: 'tableau'; col: number }
+  | { kind: 'cell'; idx: number }
+  | { kind: 'foundation'; f: number };
+
+function canDropOn(state: FreeCellState, src: Source, to: DropTarget): boolean {
+  if (to.kind === 'foundation') {
+    const cards = cardsFrom(state, src);
+    if (cards.length !== 1 || SUIT_ORDER[to.f] !== cards[0].suit) return false;
+  }
+  return canMove(state, src, to);
+}
+
+/** Best pile for a tap-again auto move: foundation, then a column, then a free cell. */
+function autoTarget(state: FreeCellState, src: Source): Target | null {
+  if (canMove(state, src, { kind: 'foundation' })) return { kind: 'foundation' };
+  let empty = -1;
+  for (let col = 0; col < COLUMN_COUNT; col++) {
+    if (!canMove(state, src, { kind: 'tableau', col })) continue;
+    if (state.columns[col].length > 0) return { kind: 'tableau', col };
+    if (empty < 0) empty = col;
+  }
+  if (empty >= 0) return { kind: 'tableau', col: empty };
+  if (src.kind === 'tableau') {
+    const idx = state.cells.findIndex((c) => c === null);
+    if (idx >= 0 && canMove(state, src, { kind: 'cell', idx })) return { kind: 'cell', idx };
+  }
+  return null;
+}
+
 function selectedCards(state: FreeCellState, sel: Source | null): CardData[] {
   if (!sel) return [];
   if (sel.kind === 'cell') {
@@ -83,7 +116,18 @@ interface BoardProps {
   onColumnPress: (col: number) => void;
   onCellPress: (idx: number) => void;
   onFoundationPress: () => void;
+  drag: CardDrag<Source, DropTarget>;
 }
+
+const COL_TARGETS: DropTarget[] = Array.from({ length: COLUMN_COUNT }, (_, col) => ({
+  kind: 'tableau',
+  col,
+}));
+const CELL_TARGETS: DropTarget[] = Array.from({ length: CELL_COUNT }, (_, idx) => ({
+  kind: 'cell',
+  idx,
+}));
+const FOUNDATION_TARGETS: DropTarget[] = SUIT_ORDER.map((_, f) => ({ kind: 'foundation', f }));
 
 const FreeCellBoard = React.memo(function FreeCellBoard({
   game,
@@ -100,6 +144,7 @@ const FreeCellBoard = React.memo(function FreeCellBoard({
   onColumnPress,
   onCellPress,
   onFoundationPress,
+  drag,
 }: BoardProps) {
   const lay = useMemo(() => freeCellLayout(width, height), [width, height]);
   const { m } = lay;
@@ -135,8 +180,39 @@ const FreeCellBoard = React.memo(function FreeCellBoard({
   const shaking = useMemo(() => new Set(shakeIds), [shakeIds]);
   const originX = Math.round(width / 2 - m.width / 2);
 
+  const columnYs = useMemo(
+    () => game.columns.map((col) => columnOffsets(col, m, lay.tableauH)),
+    [game.columns, m, lay.tableauH]
+  );
+
+  // Touch down on a card: carry it with the run on top of it, or a free-cell card.
+  const onCardPressIn = useCallback(
+    (id: string, view: ViewRef) => {
+      const loc = locate(game, id);
+      if (!loc || loc.kind === 'foundation') return;
+      if (loc.kind === 'cell') {
+        const card = game.cells[loc.idx];
+        if (card) drag.arm({ source: loc, cards: [card] }, view);
+        return;
+      }
+      const col = game.columns[loc.col];
+      const cards = col.slice(loc.index);
+      if (!isAltRun(cards)) return;
+      const ys = columnYs[loc.col];
+      drag.arm(
+        {
+          source: loc,
+          cards,
+          stackOffset: loc.index < col.length - 1 ? ys[loc.index + 1] - ys[loc.index] : m.faceUpOffset,
+        },
+        view
+      );
+    },
+    [columnYs, drag, game, m.faceUpOffset]
+  );
+
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {Array.from({ length: CELL_COUNT }, (_, idx) => (
         <CardSlot
           key={`cell${idx}`}
@@ -205,9 +281,64 @@ const FreeCellBoard = React.memo(function FreeCellBoard({
           shake={shaking.has(s.card.id) ? shake : undefined}
           skin={skin}
           onPress={onCardPress}
+          onPressIn={onCardPressIn}
+          hidden={drag.draggingIds.has(s.card.id)}
+          snap={drag.landedIds.has(s.card.id)}
         />
       ))}
-    </View>
+
+      {/* Drop piles: columns land just below their last card, cells and foundations on top */}
+      {game.columns.map((col, c) => {
+        const ys = columnYs[c];
+        const landY =
+          col.length === 0
+            ? 0
+            : Math.min(ys[col.length - 1] + m.faceUpOffset, Math.max(0, lay.tableauH - m.height));
+        return (
+          <DropZone
+            key={`drop${c}`}
+            drag={drag}
+            id={`col${c}`}
+            target={COL_TARGETS[c]}
+            land={{ x: 0, y: landY }}
+            highlightColor={skin.accent}
+            style={[
+              styles.abs,
+              styles.dropLayer,
+              { left: lay.colX(c), top: lay.tableauY, width: m.width, height: lay.tableauH },
+            ]}
+          />
+        );
+      })}
+      {CELL_TARGETS.map((t, idx) => (
+        <DropZone
+          key={`dropcell${idx}`}
+          drag={drag}
+          id={`cell${idx}`}
+          target={t}
+          highlightColor={skin.accent}
+          style={[
+            styles.abs,
+            styles.dropLayer,
+            { left: lay.colX(idx), top: 0, width: m.width, height: m.height },
+          ]}
+        />
+      ))}
+      {FOUNDATION_TARGETS.map((t, f) => (
+        <DropZone
+          key={`dropf${f}`}
+          drag={drag}
+          id={`found${f}`}
+          target={t}
+          highlightColor={skin.accent}
+          style={[
+            styles.abs,
+            styles.dropLayer,
+            { left: lay.colX(CELL_COUNT + f), top: 0, width: m.width, height: m.height },
+          ]}
+        />
+      ))}
+    </DragArena>
   );
 });
 
@@ -286,6 +417,23 @@ export default function FreeCellScreen() {
     [L, game, shakeCards, triggerHaptic]
   );
 
+  const drag = useCardDrag<Source, DropTarget>({
+    enabled: !result,
+    canDrop: (p, to) => canDropOn(game, p.source, to),
+    onDrop: (p, to) => tryMove(p.source, to),
+    onPickUp: () => setSelection(null),
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        compact={w < 44}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
   const onCardPress = useCallback(
     (id: string) => {
       if (result) return;
@@ -303,12 +451,21 @@ export default function FreeCellScreen() {
         }
         return;
       }
-      if (loc.kind === 'cell' && selection.kind === 'cell' && loc.idx === selection.idx) {
-        setSelection(null);
+      const tappedAgain =
+        (loc.kind === 'cell' && selection.kind === 'cell' && loc.idx === selection.idx) ||
+        (loc.kind === 'tableau' &&
+          selection.kind === 'tableau' &&
+          loc.col === selection.col &&
+          loc.index === selection.index);
+      if (tappedAgain) {
+        // Tap the selected card again: send it to the best pile (like Solitaire).
+        const to = autoTarget(game, selection);
+        if (to) tryMove(selection, to);
+        else setSelection(null);
         return;
       }
       if (loc.kind === 'tableau' && selection.kind === 'tableau' && loc.col === selection.col) {
-        if (loc.index !== selection.index && isAltRun(game.columns[loc.col].slice(loc.index))) {
+        if (isAltRun(game.columns[loc.col].slice(loc.index))) {
           setSelection(loc);
           triggerHaptic('light');
         } else {
@@ -386,6 +543,7 @@ export default function FreeCellScreen() {
           onColumnPress={onColumnPress}
           onCellPress={onCellPress}
           onFoundationPress={onFoundationPress}
+          drag={drag}
         />
       )}
     </ArcadeShell>
@@ -395,4 +553,5 @@ export default function FreeCellScreen() {
 const styles = StyleSheet.create({
   abs: { position: 'absolute' },
   emptyCol: { borderWidth: 1.5, borderStyle: 'dashed' },
+  dropLayer: { zIndex: 800 },
 });

@@ -9,6 +9,7 @@ import {
 } from '../../components/ArcadeShell';
 import { formatTime } from '../../components/GameHeader';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
@@ -20,6 +21,7 @@ import {
   TARGET_SCORE,
   Tile,
   aiChoice,
+  Difficulty,
   canPlay,
   deal,
   handPips,
@@ -32,6 +34,8 @@ import {
 import { LaidTile, layoutLine } from './layout';
 
 type Phase = 'play' | 'roundOver';
+
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 
 interface Match {
   players: number;
@@ -91,6 +95,7 @@ export default function DominoesScreen() {
     secondsRef.current = seconds;
   }, [seconds]);
   const [players, setPlayers] = useState(2);
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('dominoes.difficulty', 'medium', DIFFICULTIES);
   const [match, setMatch] = useState<Match>(() => newMatch(2));
   const [selected, setSelected] = useState<number | null>(null);
   const [shakeToken, setShakeToken] = useState<{ id: number; n: number }>({ id: -1, n: 0 });
@@ -160,7 +165,7 @@ export default function DominoesScreen() {
     return () => clearTimeout(id);
   }, [L, match, name, result]);
 
-  // Turns: AI plays the heaviest tile; anyone without a move passes.
+  // Turns: the AI picks a tile for its difficulty; anyone without a move passes.
   useEffect(() => {
     if (match.phase !== 'play' || result) return;
     const r = match.round;
@@ -171,7 +176,7 @@ export default function DominoesScreen() {
         setMatch((m) => {
           if (m.phase !== 'play' || m.round !== r) return m;
           if (p !== 0) {
-            const choice = aiChoice(r);
+            const choice = aiChoice(r, difficulty);
             if (choice) return commit(m, play(r, choice.tileId, choice.end), null);
           }
           return commit(m, pass(r), p);
@@ -180,7 +185,7 @@ export default function DominoesScreen() {
       p === 0 ? 1000 : 750
     );
     return () => clearTimeout(id);
-  }, [commit, match.phase, match.round, result]);
+  }, [commit, difficulty, match.phase, match.round, result]);
 
   const playTile = useCallback(
     (tileId: number, end: End) => {
@@ -240,6 +245,12 @@ export default function DominoesScreen() {
           ? L('Your turn', 'دورك')
           : `${name(r.current)} ${L('is playing', 'يلعب')}`;
 
+  const diffLabels: Record<Difficulty, string> = {
+    easy: L('Easy', 'سهل'),
+    medium: L('Medium', 'متوسط'),
+    hard: L('Hard', 'صعب'),
+  };
+
   return (
     <ArcadeShell
       game="dominoes"
@@ -276,6 +287,20 @@ export default function DominoesScreen() {
                 if (players === n) return;
                 setPlayers(n);
                 newGame(n);
+              }}
+            />
+          ))}
+          {DIFFICULTIES.map((d) => (
+            <ArcadeButton
+              key={d}
+              skin={skin}
+              label={diffLabels[d]}
+              variant="secondary"
+              active={difficulty === d}
+              onPress={() => {
+                if (d === difficulty) return;
+                setDifficulty(d);
+                newGame();
               }}
             />
           ))}

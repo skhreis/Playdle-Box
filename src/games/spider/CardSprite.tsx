@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
+import { PRESS_NOW, type ViewHandle, type ViewRef } from '../../components/CardDrag';
 
 /**
  * Absolutely positioned playing card that slides to its (x, y) whenever the
@@ -28,6 +29,12 @@ interface CardSpriteProps {
   shake?: Animated.Value;
   skin: ArcadeSkin;
   onPress: (id: string) => void;
+  /** Touch down: lets the table pick this card up if the finger drags. */
+  onPressIn?: (id: string, ref: ViewRef) => void;
+  /** Being carried by a drag (drawn by the drag overlay instead). */
+  hidden?: boolean;
+  /** Just dropped here by a drag: jump to (x, y) instead of sliding. */
+  snap?: boolean;
 }
 
 export const CardSprite = React.memo(function CardSprite({
@@ -45,16 +52,25 @@ export const CardSprite = React.memo(function CardSprite({
   shake,
   skin,
   onPress,
+  onPressIn,
+  hidden = false,
+  snap = false,
 }: CardSpriteProps) {
   const [pos] = useState(() => new Animated.ValueXY({ x: originX, y: originY }));
   const [flip] = useState(() => new Animated.Value(1));
   const mountedRef = useRef(false);
+  const touchRef = useRef<ViewHandle | null>(null);
   const faceUp = card.faceUp !== false;
   const prevFaceRef = useRef(faceUp);
 
   useEffect(() => {
     const first = !mountedRef.current;
     mountedRef.current = true;
+    if (!first && snap) {
+      pos.stopAnimation();
+      pos.setValue({ x, y });
+      return;
+    }
     const anim = Animated.timing(pos, {
       toValue: { x, y },
       duration: first ? 320 : 230,
@@ -64,7 +80,7 @@ export const CardSprite = React.memo(function CardSprite({
     });
     anim.start();
     return () => anim.stop();
-  }, [pos, x, y, delay]);
+  }, [pos, x, y, delay, snap]);
 
   useEffect(() => {
     if (faceUp && !prevFaceRef.current) {
@@ -85,9 +101,16 @@ export const CardSprite = React.memo(function CardSprite({
       style={[
         styles.sprite,
         { zIndex: z, transform: [{ translateX }, { translateY: pos.y }, { scaleX }] },
+        hidden && styles.hidden,
       ]}
     >
-      <Pressable onPress={() => onPress(card.id)} hitSlop={2}>
+      <Pressable
+        ref={touchRef}
+        onPress={() => onPress(card.id)}
+        onPressIn={onPressIn ? () => onPressIn(card.id, touchRef) : undefined}
+        hitSlop={2}
+        {...PRESS_NOW}
+      >
         <PlayingCard
           card={card}
           width={width}
@@ -208,6 +231,7 @@ export function runShake(value: Animated.Value) {
 
 const styles = StyleSheet.create({
   sprite: { position: 'absolute', left: 0, top: 0 },
+  hidden: { opacity: 0 },
   slot: {
     borderWidth: 1.5,
     borderStyle: 'dashed',

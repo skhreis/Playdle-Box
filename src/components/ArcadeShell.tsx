@@ -200,6 +200,7 @@ export function ArcadeShell({
         darkText={skin.isDark}
         showHints={false}
         onNewGame={onNewGame}
+        tutorialGame={game}
       />
 
       {isLandscape ? (

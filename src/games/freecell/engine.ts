@@ -1,4 +1,4 @@
-import { CardData, isRedSuit, Rank, Suit } from '../../components/PlayingCard';
+import { CardData, isRedSuit, Rank, Suit } from '../../components/cards';
 
 export const COLUMN_COUNT = 8;
 export const CELL_COUNT = 4;

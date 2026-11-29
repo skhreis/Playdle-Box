@@ -3,7 +3,8 @@
  *
  * Tapping a light flips it and its four orthogonal neighbours. Puzzles are
  * made by tapping distinct random cells on an all-dark board, so every round
- * is solvable and the number of generating taps is the par.
+ * is solvable. The par is the true minimum number of taps (on 4x4 and 5x5
+ * some tap sets have shorter equivalents), found by GF(2) elimination.
  */
 
 export interface LightPuzzle {
@@ -45,6 +46,52 @@ export function allOff(lights: boolean[]): boolean {
   return lights.every((l) => !l);
 }
 
+/**
+ * Fewest taps that turn every light off, or -1 if impossible. Solves the
+ * GF(2) system "taps x flips = lights" and tries every null-space combination
+ * (at most 2^4 on the board sizes used here).
+ */
+export function minTaps(lights: boolean[], size: number): number {
+  const n = size * size;
+  const rows: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const row = new Array<number>(n + 1).fill(0);
+    row[n] = lights[i] ? 1 : 0;
+    rows.push(row);
+  }
+  for (let t = 0; t < n; t++) for (const cell of affected(size, t)) rows[cell][t] = 1;
+  const pivots: number[] = [];
+  let rank = 0;
+  for (let c = 0; c < n && rank < n; c++) {
+    let p = rank;
+    while (p < n && !rows[p][c]) p++;
+    if (p === n) continue;
+    [rows[rank], rows[p]] = [rows[p], rows[rank]];
+    for (let k = 0; k < n; k++) {
+      if (k !== rank && rows[k][c]) for (let j = c; j <= n; j++) rows[k][j] ^= rows[rank][j];
+    }
+    pivots.push(c);
+    rank++;
+  }
+  for (let k = rank; k < n; k++) if (rows[k][n]) return -1;
+  const free: number[] = [];
+  for (let c = 0; c < n; c++) if (!pivots.includes(c)) free.push(c);
+  let best = Infinity;
+  for (let mask = 0; mask < 1 << free.length; mask++) {
+    let w = 0;
+    for (let j = 0; j < free.length; j++) w += (mask >> j) & 1;
+    pivots.forEach((_, k) => {
+      let v = rows[k][n];
+      free.forEach((f, j) => {
+        if (rows[k][f] && (mask >> j) & 1) v ^= 1;
+      });
+      w += v;
+    });
+    if (w < best) best = w;
+  }
+  return best;
+}
+
 function tapRange(size: number): [number, number] {
   if (size <= 4) return [4, 6];
   if (size === 5) return [6, 9];
@@ -63,6 +110,9 @@ export function generateLights(size: number, rng: () => number = Math.random): L
     let lights: boolean[] = new Array(size * size).fill(false);
     for (let t = 0; t < taps; t++) lights = toggleAt(lights, size, pool[t]);
     // Some tap sets cancel out completely; also skip near-empty boards.
-    if (lights.filter(Boolean).length >= Math.max(3, size)) return { size, lights, par: taps };
+    if (lights.filter(Boolean).length < Math.max(3, size)) continue;
+    // Shorter equivalent solutions would make the round easier than intended.
+    const par = minTaps(lights, size);
+    if (par >= lo) return { size, lights, par };
   }
 }

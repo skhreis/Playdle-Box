@@ -9,16 +9,20 @@ import {
   HudChip,
   useGameTimer,
 } from '../../components/ArcadeShell';
+import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
+import { PlayingCard } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { RADIUS, SHADOWS } from '../../theme';
 import {
   aiBid,
   aiChooseCard,
   createSpadesMatch,
+  Difficulty,
   legalCards,
   nextRound,
   placeBid,
@@ -31,11 +35,19 @@ import { SlideCard } from './SlideCard';
 type LFn = (en: string, ar: string) => string;
 type Target = 300 | 200;
 
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
+
+/** The difficulty sets the opponents (West, East); your partner always plays at medium. */
+function seatDifficulty(seat: number, difficulty: Difficulty): Difficulty {
+  return seat === 2 ? 'medium' : difficulty;
+}
+
 export default function SpadesScreen() {
   const skin = useArcadeSkin('spades');
   const L = useLocalText();
   const { triggerHaptic } = usePlayer();
   const [target, setTarget] = useState<Target>(300);
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('spades.difficulty', 'medium', DIFFICULTIES);
   const [game, setGame] = useState<SpadesState>(() => createSpadesMatch(300));
   const [sweep, setSweep] = useState(false);
   const [roundKey, setRoundKey] = useState(0);
@@ -66,12 +78,12 @@ export default function SpadesScreen() {
   useEffect(() => {
     if (result) return;
     if (game.phase === 'bidding' && game.current !== 0) {
-      const id = setTimeout(() => setGame(placeBid(game, game.current, aiBid(game, game.current))), 650);
+      const id = setTimeout(() => setGame(placeBid(game, game.current, aiBid(game, game.current, seatDifficulty(game.current, difficulty)))), 650);
       return () => clearTimeout(id);
     }
     if (game.phase === 'playing' && game.current !== 0) {
       const id = setTimeout(() => {
-        const card = aiChooseCard(game, game.current);
+        const card = aiChooseCard(game, game.current, seatDifficulty(game.current, difficulty));
         setGame(playCard(game, game.current, card.id));
       }, 600);
       return () => clearTimeout(id);
@@ -105,7 +117,7 @@ export default function SpadesScreen() {
       }, 1600);
       return () => clearTimeout(id);
     }
-  }, [game, result, L]);
+  }, [difficulty, game, result, L]);
 
   const onPlay = useCallback(
     (id: string) => {
@@ -130,6 +142,12 @@ export default function SpadesScreen() {
 
   const usLabel = L('Us', 'نحن');
   const themLabel = L('Them', 'هم');
+
+  const diffLabels: Record<Difficulty, string> = {
+    easy: L('Easy', 'سهل'),
+    medium: L('Medium', 'متوسط'),
+    hard: L('Hard', 'صعب'),
+  };
 
   return (
     <ArcadeShell
@@ -174,6 +192,20 @@ export default function SpadesScreen() {
             active={target === 200}
             onPress={() => newGame(200)}
           />
+          {DIFFICULTIES.map((d) => (
+            <ArcadeButton
+              key={d}
+              skin={skin}
+              label={diffLabels[d]}
+              variant="secondary"
+              active={difficulty === d}
+              onPress={() => {
+                if (d === difficulty) return;
+                setDifficulty(d);
+                newGame();
+              }}
+            />
+          ))}
         </View>
       }
     >
@@ -255,6 +287,35 @@ const SpadesBoard = React.memo(function SpadesBoard({
     [legalIds, onPlay, selected]
   );
 
+  // Drag a legal card into the middle of the table to play it (like Solitaire).
+  const drag = useCardDrag<string, 'trick'>({
+    enabled: myTurn,
+    canDrop: (p) => myTurn && legalIds.has(p.source),
+    onDrop: (p) => {
+      setSelected(null);
+      onPlay(p.source);
+    },
+    onPickUp: () => setSelected(null),
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
+  const onCardPressIn = useCallback(
+    (id: string, view: ViewRef) => {
+      if (!myTurn) return; // any card lifts; an illegal one glides back (like Solitaire)
+      const card = game.hands[0].find((c) => c.id === id);
+      if (card) drag.arm({ source: id, cards: [card] }, view);
+    },
+    [drag, game.hands, myTurn]
+  );
+
   /* ------------------------------ Geometry ------------------------------ */
   const cardW = Math.max(30, Math.min(72, Math.floor(width / 6.5), Math.floor((height * 0.22) / 1.42)));
   const cardH = Math.round(cardW * 1.42);
@@ -317,6 +378,8 @@ const SpadesBoard = React.memo(function SpadesBoard({
         cardBack={skin.cardBack}
         cardBackArt={skin.cardBackArt}
         onPress={myTurn ? handleCard : undefined}
+        onPressIn={myTurn ? onCardPressIn : undefined}
+        hidden={drag.draggingIds.has(c.id)}
       />
     );
   });
@@ -339,6 +402,7 @@ const SpadesBoard = React.memo(function SpadesBoard({
         ringColor={skin.accent}
         cardBack={skin.cardBack}
         cardBackArt={skin.cardBackArt}
+        snap={drag.landedIds.has(tp.card.id)}
       />
     );
   });
@@ -376,8 +440,17 @@ const SpadesBoard = React.memo(function SpadesBoard({
   const seatActive = (p: number) =>
     (game.phase === 'playing' || game.phase === 'bidding') && game.current === p;
 
+  // The drop zone covers the felt; a dropped card lands centred on your trick spot.
+  const zoneX = areaX + 4;
+  const zoneY = areaY - 2;
+  const mySpot = trickSpot(0);
+  const land = {
+    x: mySpot.x + tw / 2 - cardW / 2 - zoneX,
+    y: mySpot.y + th / 2 - cardH / 2 - zoneY,
+  };
+
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       <SeatBadge
         skin={skin}
         name={names[2]}
@@ -415,6 +488,15 @@ const SpadesBoard = React.memo(function SpadesBoard({
             borderColor: skin.border,
           },
         ]}
+      />
+
+      <DropZone
+        drag={drag}
+        id="trick"
+        target="trick"
+        land={land}
+        highlightColor={skin.accent}
+        style={[styles.dropZone, { left: zoneX, top: zoneY, width: areaW - 8, height: areaH + 4 }]}
       />
 
       <View
@@ -464,7 +546,7 @@ const SpadesBoard = React.memo(function SpadesBoard({
           onNext={onNextRound}
         />
       )}
-    </View>
+    </DragArena>
   );
 });
 
@@ -702,6 +784,7 @@ function RoundPanel({
 
 const styles = StyleSheet.create({
   controlRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  dropZone: { position: 'absolute', zIndex: 5 },
   tableFelt: {
     position: 'absolute',
     borderRadius: RADIUS.lg,

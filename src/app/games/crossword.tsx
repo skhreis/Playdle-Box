@@ -659,6 +659,7 @@ export default function CrosswordScreen() {
       <GameBackground game="crossword" accent={crosswordSkin.accent} detail={crosswordSkin.blackSquare} baseColor={crosswordSkin.screenBg} />
       <GameHeader
         title={t('crossword')}
+        tutorialGame="crossword"
         accentColor={crosswordSkin.accent}
         darkText={isDarkSkin}
         onNewGame={() => startNew(size)}

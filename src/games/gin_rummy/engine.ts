@@ -1,7 +1,9 @@
 /**
  * Gin Rummy engine (pure, no React). Player 0 = you, player 1 = AI.
  */
-import type { CardData, Rank, Suit } from '../../components/PlayingCard';
+import type { CardData, Rank, Suit } from '../../components/cards';
+
+export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export type GinPhase = 'draw' | 'discard' | 'round_end' | 'match_end';
 
@@ -47,6 +49,8 @@ export interface GinState {
   dealer: 0 | 1;
   hand: number;
   summary: GinSummary | null;
+  /** Public information: cards each player has picked up from the discard pile this hand. */
+  pickups: [string[], string[]];
 }
 
 const SUITS: Suit[] = ['spades', 'hearts', 'clubs', 'diamonds'];
@@ -176,6 +180,7 @@ function dealHand(scores: [number, number], target: number, dealer: 0 | 1, hand:
     dealer,
     hand,
     summary: null,
+    pickups: [[], []],
   };
 }
 
@@ -202,9 +207,12 @@ export function drawFromDiscard(s: GinState, p: 0 | 1): GinState {
   const card = s.discard[s.discard.length - 1];
   const hands: [CardData[], CardData[]] = [...s.hands];
   hands[p] = [...hands[p], card];
+  const pickups: [string[], string[]] = [...(s.pickups ?? [[], []])];
+  pickups[p] = [...pickups[p], card.id];
   return {
     ...s,
     hands,
+    pickups,
     discard: s.discard.slice(0, -1),
     phase: 'discard',
     takenFromDiscard: card.id,
@@ -356,27 +364,133 @@ function bestDiscard(hand: CardData[], forbidden: string | null): { card: CardDa
   return best!;
 }
 
-export function aiDraw(s: GinState): GinState {
-  const hand = s.hands[1];
-  const top = s.discard[s.discard.length - 1];
-  if (top) {
-    const withTop = [...hand, top];
-    const arr = bestArrangement(withTop);
-    const usesTop = arr.melds.some((m) => m.cards.some((c) => c.id === top.id));
-    const now = bestArrangement(hand).deadwoodValue;
-    if (usesTop && bestDiscard(withTop, top.id).deadwood < now) return drawFromDiscard(s, 1);
-  }
-  if (s.stock.length === 0) return drawFromDiscard(s, 1);
-  return drawFromStock(s, 1);
+/* ------------------------------- Hard helpers ------------------------------- */
+
+const ALL_CARDS = createDeck();
+
+/** Cards `p` cannot see and that are not known to sit in the opponent's hand. */
+function liveCards(s: GinState, p: 0 | 1): CardData[] {
+  const gone = new Set<string>([...s.hands[p], ...s.discard].map((c) => c.id));
+  for (const id of s.pickups?.[p === 0 ? 1 : 0] ?? []) gone.add(id);
+  return ALL_CARDS.filter((c) => !gone.has(c.id));
 }
 
-export function aiDiscard(s: GinState): GinState {
-  const { card, deadwood } = bestDiscard(s.hands[1], s.takenFromDiscard);
-  if (deadwood === 0) return knock(s, 1, card.id);
+/**
+ * Hand quality for a 10-card hand (lower is better): deadwood minus the
+ * expected saving from the live cards that would improve it.
+ */
+function handScore(hand: CardData[], live: CardData[]): number {
+  const base = bestArrangement(hand);
+  if (base.deadwoodValue === 0) return -5;
+  let gain = 0;
+  for (const x of live) {
+    // Only cards that can meld with something in hand matter
+    if (!hand.some((c) => c.rank === x.rank || (c.suit === x.suit && Math.abs(c.rank - x.rank) <= 2))) continue;
+    const arr = bestArrangement([...hand, x]);
+    if (arr.deadwood.some((c) => c.id === x.id) && arr.deadwoodValue >= base.deadwoodValue) continue;
+    const worst = arr.deadwood.reduce((m, c) => Math.max(m, cardValue(c)), 0);
+    const after = arr.deadwoodValue - worst;
+    if (after < base.deadwoodValue) gain += base.deadwoodValue - after;
+  }
+  return base.deadwoodValue - (gain / Math.max(1, live.length)) * 4;
+}
+
+/** How much the opponent is likely to want `c`, from the cards they picked up. */
+function discardDanger(s: GinState, p: 0 | 1, c: CardData): number {
+  const theirs = s.pickups?.[p === 0 ? 1 : 0] ?? [];
+  let danger = 0;
+  for (const id of theirs) {
+    const t = ALL_CARDS.find((x) => x.id === id)!;
+    if (t.rank === c.rank) danger += 3;
+    else if (t.suit === c.suit && Math.abs(t.rank - c.rank) <= 2) danger += Math.abs(t.rank - c.rank) === 1 ? 3 : 1.5;
+  }
+  // Cards whose partners are already dead in the discard pile are safer
+  const deadPartners = s.discard.filter(
+    (d) => d.rank === c.rank || (d.suit === c.suit && Math.abs(d.rank - c.rank) === 1)
+  ).length;
+  return danger - deadPartners * 0.6;
+}
+
+function hardDiscard(s: GinState, p: 0 | 1, hand: CardData[], forbidden: string | null): { card: CardData; deadwood: number } {
+  const live = liveCards(s, p);
+  const options = hand
+    .filter((c) => c.id !== forbidden)
+    .map((c) => ({ card: c, deadwood: deadwoodAfterDiscard(hand, c.id) }))
+    .sort((a, b) => a.deadwood - b.deadwood || cardValue(b.card) - cardValue(a.card));
+  // Search the most promising few in depth
+  let best = options[0];
+  let bestScore = Infinity;
+  for (const o of options.slice(0, 3)) {
+    const rest = hand.filter((c) => c.id !== o.card.id);
+    const score = handScore(rest, live) + discardDanger(s, p, o.card) * 0.8;
+    if (score < bestScore) {
+      bestScore = score;
+      best = o;
+    }
+  }
+  return best;
+}
+
+/* ----------------------------------- Turns ----------------------------------- */
+
+/** AI draw for player `p` (the AI is player 1 in the app). */
+export function aiDraw(s: GinState, difficulty: Difficulty = 'medium', p: 0 | 1 = 1): GinState {
+  const hand = s.hands[p];
+  const top = s.discard[s.discard.length - 1];
+  if (s.stock.length === 0) return drawFromDiscard(s, p);
+  if (top) {
+    const withTop = [...hand, top];
+    const now = bestArrangement(hand).deadwoodValue;
+    if (difficulty === 'hard') {
+      const pick = hardDiscard(s, p, withTop, top.id);
+      const live = liveCards(s, p);
+      const keep = handScore(hand, live);
+      const take = handScore(withTop.filter((c) => c.id !== pick.card.id), live);
+      if (take < keep - 6 || pick.deadwood < now - 3) return drawFromDiscard(s, p);
+      return drawFromStock(s, p);
+    }
+    const arr = bestArrangement(withTop);
+    const usesTop = arr.melds.some((m) => m.cards.some((c) => c.id === top.id));
+    if (usesTop && bestDiscard(withTop, top.id).deadwood < now) {
+      // Easy often overlooks the discard pile
+      if (difficulty !== 'easy' || Math.random() < 0.5) return drawFromDiscard(s, p);
+    }
+  }
+  return drawFromStock(s, p);
+}
+
+/** AI discard (or knock) for player `p`. */
+export function aiDiscard(s: GinState, difficulty: Difficulty = 'medium', p: 0 | 1 = 1): GinState {
+  const hand = s.hands[p];
+  if (difficulty === 'hard') {
+    const { card } = hardDiscard(s, p, hand, s.takenFromDiscard);
+    // Gin needs a meld-only hand; check that first
+    const gin = hand.find((c) => c.id !== s.takenFromDiscard && deadwoodAfterDiscard(hand, c.id) === 0);
+    if (gin) return knock(s, p, gin.id);
+    const low = hand
+      .filter((c) => c.id !== s.takenFromDiscard)
+      .map((c) => ({ c, dw: deadwoodAfterDiscard(hand, c.id) }))
+      .sort((a, b) => a.dw - b.dw)[0];
+    // Knock early; later in the hand the defender has improved, so demand less deadwood
+    const limit = s.stock.length > 20 ? 10 : s.stock.length > 12 ? 8 : 5;
+    if (low && low.dw <= limit) return knock(s, p, low.c.id);
+    return discardCard(s, p, card.id);
+  }
+  const { card, deadwood } = bestDiscard(hand, s.takenFromDiscard);
+  if (difficulty === 'easy') {
+    if (deadwood <= 10) return knock(s, p, card.id);
+    if (Math.random() < 0.4) {
+      const arr = bestArrangement(hand);
+      const pool = arr.deadwood.filter((c) => c.id !== s.takenFromDiscard);
+      if (pool.length) return discardCard(s, p, pool[Math.floor(Math.random() * pool.length)].id);
+    }
+    return discardCard(s, p, card.id);
+  }
+  if (deadwood === 0) return knock(s, p, card.id);
   if (deadwood <= 10) {
     // Sometimes hold a low hand early to go for gin
     const holdForGin = deadwood <= 4 && s.stock.length > 14 && Math.random() < 0.35;
-    if (!holdForGin) return knock(s, 1, card.id);
+    if (!holdForGin) return knock(s, p, card.id);
   }
-  return discardCard(s, 1, card.id);
+  return discardCard(s, p, card.id);
 }

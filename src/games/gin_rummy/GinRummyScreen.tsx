@@ -8,6 +8,15 @@ import {
   HudChip,
   useGameTimer,
 } from '../../components/ArcadeShell';
+import {
+  CardDrag,
+  DragArena,
+  DropZone,
+  PRESS_NOW,
+  useCardDrag,
+  ViewHandle,
+  ViewRef,
+} from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
 import {
   CardData,
@@ -19,15 +28,18 @@ import {
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { RADIUS, SHADOWS } from '../../theme';
 import {
   aiDiscard,
   aiDraw,
+  Arrangement,
   bestArrangement,
   canKnockWith,
   createGinMatch,
   deadwoodAfterDiscard,
+  Difficulty,
   discardCard,
   drawFromDiscard,
   drawFromStock,
@@ -40,15 +52,47 @@ import {
 import { SlideCard } from './SlideCard';
 
 type LFn = (en: string, ar: string) => string;
+
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 type SortBy = 'rank' | 'suit';
+
+/** Where a dragged card was picked up. */
+type DragSource = { kind: 'stock' } | { kind: 'discard' } | { kind: 'hand'; id: string };
+/** Where a dragged card can be dropped (x/y: landing spot on the board). */
+type DragTarget =
+  | { kind: 'draw'; from: 'stock' | 'discard'; x: number; y: number }
+  | { kind: 'discard' }
+  | { kind: 'slot'; index: number; order: string[] };
+type GinDrag = CardDrag<DragSource, DragTarget>;
+
+/** The face-down card carried off the stock (its face stays hidden while dragging). */
+const STOCK_DRAG_ID = 'stock-drag';
+const STOCK_DRAG_CARD: CardData = { id: STOCK_DRAG_ID, suit: 'spades', rank: 1, faceUp: false };
+const DISCARD_TARGET: DragTarget = { kind: 'discard' };
+
+/** Manual hand order (from drag-reordering), valid only for the hand it was made in. */
+interface ManualOrder {
+  hand: number;
+  ids: string[];
+}
+/** A card drawn by dragging the stock: it springs into the hand from where it was dropped. */
+interface DropFrom {
+  hand: number;
+  id: string;
+  x: number;
+  y: number;
+}
 
 export default function GinRummyScreen() {
   const skin = useArcadeSkin('gin_rummy');
   const L = useLocalText();
   const { triggerHaptic } = usePlayer();
   const [game, setGame] = useState<GinState>(() => createGinMatch(100));
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('gin_rummy.difficulty', 'medium', DIFFICULTIES);
   const [selected, setSelected] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortBy>('rank');
+  const [manual, setManual] = useState<ManualOrder | null>(null);
+  const [dropFrom, setDropFrom] = useState<DropFrom | null>(null);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const seconds = useGameTimer(result === null, roundKey);
@@ -60,6 +104,8 @@ export default function GinRummyScreen() {
   const newGame = () => {
     setGame(createGinMatch(100));
     setSelected(null);
+    setManual(null);
+    setDropFrom(null);
     setResult(null);
     setRoundKey((k) => k + 1);
   };
@@ -68,11 +114,11 @@ export default function GinRummyScreen() {
   useEffect(() => {
     if (result) return;
     if (game.current === 1 && game.phase === 'draw') {
-      const id = setTimeout(() => setGame(aiDraw(game)), 750);
+      const id = setTimeout(() => setGame(aiDraw(game, difficulty)), 750);
       return () => clearTimeout(id);
     }
     if (game.current === 1 && game.phase === 'discard') {
-      const id = setTimeout(() => setGame(aiDiscard(game)), 800);
+      const id = setTimeout(() => setGame(aiDiscard(game, difficulty)), 800);
       return () => clearTimeout(id);
     }
     if (game.phase === 'match_end') {
@@ -93,7 +139,7 @@ export default function GinRummyScreen() {
       }, 2200);
       return () => clearTimeout(id);
     }
-  }, [game, result, L]);
+  }, [difficulty, game, result, L]);
 
   const myDiscardTurn = game.phase === 'discard' && game.current === 0;
   const selectedId = myDiscardTurn ? selected : null;
@@ -146,6 +192,71 @@ export default function GinRummyScreen() {
     setGame((g) => nextHand(g));
   }, [triggerHaptic]);
 
+  const manualIds = manual && manual.hand === game.hand ? manual.ids : null;
+  const drawFrom = dropFrom && dropFrom.hand === game.hand ? dropFrom : null;
+  const myDrawTurn = game.phase === 'draw' && game.current === 0;
+
+  const setSort = (by: SortBy) => {
+    setSortBy(by);
+    setManual(null);
+  };
+
+  // Solitaire-style dragging: stock/discard top into the hand, hand cards onto
+  // the discard pile, and hand cards sideways to reorder them.
+  const drag = useCardDrag<DragSource, DragTarget>({
+    enabled: !result && (myDrawTurn || myDiscardTurn),
+    canDrop: (p, t) => {
+      const src = p.source;
+      if (t.kind === 'draw') return myDrawTurn && src.kind === t.from;
+      if (src.kind !== 'hand') return false;
+      if (t.kind === 'discard') return myDiscardTurn && src.id !== game.takenFromDiscard;
+      const at = t.order.indexOf(src.id);
+      return at >= 0 && at !== t.index;
+    },
+    onDrop: (p, t) => {
+      const src = p.source;
+      if (t.kind === 'draw') {
+        if (t.from === 'stock') {
+          const top = game.stock[0];
+          if (top) setDropFrom({ hand: game.hand, id: top.id, x: t.x, y: t.y });
+          onStock();
+        } else {
+          onDiscardPile();
+        }
+        return;
+      }
+      if (src.kind !== 'hand') return;
+      if (t.kind === 'discard') {
+        triggerHaptic('medium');
+        setSelected(null);
+        setGame(discardCard(game, 0, src.id));
+        return;
+      }
+      triggerHaptic('light');
+      const ids = t.order.filter((id) => id !== src.id);
+      ids.splice(t.index, 0, src.id);
+      setManual({ hand: game.hand, ids });
+    },
+    onPickUp: (p) => {
+      if (p.source.kind === 'hand') setSelected(null);
+    },
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
+  const diffLabels: Record<Difficulty, string> = {
+    easy: L('Easy', 'سهل'),
+    medium: L('Medium', 'متوسط'),
+    hard: L('Hard', 'صعب'),
+  };
+
   return (
     <ArcadeShell
       game="gin_rummy"
@@ -175,17 +286,33 @@ export default function GinRummyScreen() {
               label={L('By rank', 'حسب الرقم')}
               icon="swap-vertical"
               variant="secondary"
-              active={sortBy === 'rank'}
-              onPress={() => setSortBy('rank')}
+              active={sortBy === 'rank' && !manualIds}
+              onPress={() => setSort('rank')}
             />
             <ArcadeButton
               skin={skin}
               label={L('By suit', 'حسب النوع')}
               icon="albums-outline"
               variant="secondary"
-              active={sortBy === 'suit'}
-              onPress={() => setSortBy('suit')}
+              active={sortBy === 'suit' && !manualIds}
+              onPress={() => setSort('suit')}
             />
+          </View>
+          <View style={styles.controlRow}>
+            {DIFFICULTIES.map((d) => (
+              <ArcadeButton
+                key={d}
+                skin={skin}
+                label={diffLabels[d]}
+                variant="secondary"
+                active={difficulty === d}
+                onPress={() => {
+                  if (d === difficulty) return;
+                  setDifficulty(d);
+                  newGame();
+                }}
+              />
+            ))}
           </View>
         </View>
       }
@@ -195,6 +322,9 @@ export default function GinRummyScreen() {
           game={game}
           selected={selectedId}
           sortBy={sortBy}
+          manualIds={manualIds}
+          drawFrom={drawFrom}
+          drag={drag}
           width={width}
           height={height}
           skin={skin}
@@ -216,6 +346,11 @@ interface BoardProps {
   game: GinState;
   selected: string | null;
   sortBy: SortBy;
+  /** Drag-made hand order, overriding the sort until a sort button is pressed. */
+  manualIds: string[] | null;
+  /** The stock card just drawn by dragging, and where it was dropped. */
+  drawFrom: DropFrom | null;
+  drag: GinDrag;
   width: number;
   height: number;
   skin: ArcadeSkin;
@@ -237,10 +372,95 @@ function orderMelds(melds: Meld[], by: SortBy): CardData[][] {
   });
 }
 
+/** Evenly spaced hand positions (manual order: no group gaps). */
+function linearSpacing(n: number, width: number, cardW: number) {
+  const step = n > 1 ? Math.min(cardW * 0.72, (width - 4 - cardW) / (n - 1)) : 0;
+  const x0 = (width - (cardW + step * Math.max(0, n - 1))) / 2;
+  return { x0, step };
+}
+
+interface HandLayout {
+  arrangement: Arrangement;
+  order: CardData[];
+  xs: number[];
+  bars: { x: number; w: number }[];
+}
+
+/**
+ * Where every card of my hand sits: melds grouped first (sorted), or in the
+ * player's own drag order, with green bars under the melds.
+ */
+function layoutHand(
+  hand: CardData[],
+  sortBy: SortBy,
+  manualIds: string[] | null,
+  width: number,
+  cardW: number
+): HandLayout {
+  const arrangement = bestArrangement(hand);
+  const n = hand.length;
+  const order: CardData[] = [];
+  const xs: number[] = [];
+  const bars: { x: number; w: number }[] = [];
+
+  if (manualIds) {
+    const byId = new Map(hand.map((c) => [c.id, c]));
+    const placed = new Set<string>();
+    manualIds.forEach((id) => {
+      const c = byId.get(id);
+      if (c) {
+        order.push(c);
+        placed.add(id);
+      }
+    });
+    // Newly drawn cards go to the right end
+    hand.forEach((c) => {
+      if (!placed.has(c.id)) order.push(c);
+    });
+    const { x0, step } = linearSpacing(n, width, cardW);
+    order.forEach((_, i) => xs.push(x0 + i * step));
+    // Bars under neighbouring cards of the same meld
+    const meldOf = new Map<string, number>();
+    arrangement.melds.forEach((m, mi) => m.cards.forEach((c) => meldOf.set(c.id, mi)));
+    let i = 0;
+    while (i < order.length) {
+      const m = meldOf.get(order[i].id);
+      let j = i + 1;
+      while (m !== undefined && j < order.length && meldOf.get(order[j].id) === m) j++;
+      if (m !== undefined && j - i >= 2) bars.push({ x: xs[i], w: xs[j - 1] + cardW - xs[i] });
+      i = j;
+    }
+    return { arrangement, order, xs, bars };
+  }
+
+  const melded = orderMelds(arrangement.melds, sortBy).map((cards) => ({ meld: true, cards }));
+  const dead = sortCards(arrangement.deadwood, sortBy);
+  const groups = dead.length ? [...melded, { meld: false, cards: dead }] : melded;
+  const groupGap = Math.max(8, Math.round(cardW * 0.16));
+  const gaps = Math.max(0, groups.length - 1) * groupGap;
+  const step = n > 1 ? Math.min(cardW * 0.72, (width - 4 - cardW - gaps) / (n - 1)) : 0;
+  const totalW = cardW + step * Math.max(0, n - 1) + gaps;
+  let hx = (width - totalW) / 2 - step;
+  groups.forEach((g, gi) => {
+    if (gi > 0) hx += groupGap;
+    const startX = hx + step;
+    g.cards.forEach((c) => {
+      hx += step;
+      order.push(c);
+      xs.push(hx);
+    });
+    if (g.meld) bars.push({ x: startX, w: hx + cardW - startX });
+  });
+  return { arrangement, order, xs, bars };
+}
+
 const GinBoard = React.memo(function GinBoard({
   game,
   selected,
   sortBy,
+  manualIds,
+  drawFrom,
+  drag,
   width,
   height,
   skin,
@@ -252,7 +472,6 @@ const GinBoard = React.memo(function GinBoard({
   onNextHand,
 }: BoardProps) {
   const hand = game.hands[0];
-  const arrangement = useMemo(() => bestArrangement(hand), [hand]);
 
   const summary = game.summary;
   useEffect(() => {
@@ -282,53 +501,94 @@ const GinBoard = React.memo(function GinBoard({
   const deal = `${game.hand}`;
   const cards: React.ReactNode[] = [];
 
-  // My hand, melds grouped first
-  const groups = useMemo(() => {
-    const melded = orderMelds(arrangement.melds, sortBy).map((cards) => ({ meld: true, cards }));
-    const dead = sortCards(arrangement.deadwood, sortBy);
-    return dead.length ? [...melded, { meld: false, cards: dead }] : melded;
-  }, [arrangement, sortBy]);
-
-  const n = hand.length;
-  const groupGap = Math.max(8, Math.round(cardW * 0.16));
-  const gaps = Math.max(0, groups.length - 1) * groupGap;
-  const step = n > 1 ? Math.min(cardW * 0.72, (width - 4 - cardW - gaps) / (n - 1)) : 0;
-  const totalW = cardW + step * Math.max(0, n - 1) + gaps;
-  let hx = (width - totalW) / 2 - step;
-  let z = 10;
-  const meldBars: { x: number; w: number }[] = [];
+  const myDraw = game.phase === 'draw' && game.current === 0;
   const myTurnDiscard = game.phase === 'discard' && game.current === 0;
+  const myTurn = myDraw || myTurnDiscard;
+  const discardTop = game.discard.length > 0 ? game.discard[game.discard.length - 1] : null;
 
-  groups.forEach((g, gi) => {
-    if (gi > 0) hx += groupGap;
-    const startX = hx + step;
-    g.cards.forEach((c) => {
-      hx += step;
-      const isSel = selected === c.id;
-      cards.push(
-        <SlideCard
-          key={`${deal}-${c.id}`}
-          card={c}
-          x={hx}
-          y={handY - (isSel ? 12 : 0)}
-          w={cardW}
-          h={cardH}
-          fromX={stockX}
-          fromY={pileY}
-          z={z++}
-          selected={isSel}
-          disabled={myTurnDiscard && c.id === game.takenFromDiscard}
-          showIndexSuit
-          ringColor={skin.accent}
-          marker={game.drawn === c.id && game.current === 0 && game.phase === 'discard' ? skin.accent : undefined}
-          cardBack={skin.cardBack}
-          cardBackArt={skin.cardBackArt}
-          onPress={myTurnDiscard ? onCard : undefined}
-        />
-      );
-    });
-    if (g.meld) meldBars.push({ x: startX, w: hx + cardW - startX });
+  // My hand, melds grouped first (or in my own drag order)
+  const layout = useMemo(
+    () => layoutHand(hand, sortBy, manualIds, width, cardW),
+    [hand, sortBy, manualIds, width, cardW]
+  );
+  const { arrangement } = layout;
+
+  /* ------------------------------ Dragging ------------------------------ */
+  const stockRef = useRef<ViewHandle | null>(null);
+  const discardHitRef = useRef<ViewHandle | null>(null);
+
+  // Taking the discard top: it lands exactly where it will sit in the hand.
+  const discardLandX = useMemo(() => {
+    if (!myDraw || !discardTop) return (width - cardW) / 2;
+    const next = layoutHand([...hand, discardTop], sortBy, manualIds, width, cardW);
+    const at = next.order.findIndex((c) => c.id === discardTop.id);
+    return at >= 0 ? next.xs[at] : (width - cardW) / 2;
+  }, [myDraw, discardTop, hand, sortBy, manualIds, width, cardW]);
+  // The stock card is unknown, so it lands mid-hand and then slides to its slot.
+  const stockLandX = (width - cardW) / 2;
+
+  const drawStockTarget = useMemo<DragTarget>(
+    () => ({ kind: 'draw', from: 'stock', x: stockLandX, y: handY }),
+    [stockLandX, handY]
+  );
+  const drawDiscardTarget = useMemo<DragTarget>(
+    () => ({ kind: 'draw', from: 'discard', x: discardLandX, y: handY }),
+    [discardLandX, handY]
+  );
+  const handOrder = useMemo(() => layout.order.map((c) => c.id), [layout]);
+  const slotTargets = useMemo<DragTarget[]>(
+    () => handOrder.map((_, index) => ({ kind: 'slot', index, order: handOrder })),
+    [handOrder]
+  );
+  const slots = linearSpacing(hand.length, width, cardW);
+
+  const onStockPressIn = () => {
+    if (!myDraw || game.stock.length === 0) return;
+    drag.arm({ source: { kind: 'stock' }, cards: [STOCK_DRAG_CARD] }, stockRef);
+  };
+  const onDiscardPressIn = () => {
+    if (!myDraw || !discardTop) return;
+    drag.arm({ source: { kind: 'discard' }, cards: [discardTop] }, discardHitRef);
+  };
+  const onHandPressIn = useCallback(
+    (id: string, view: ViewRef) => {
+      const card = hand.find((c) => c.id === id);
+      if (!card) return;
+      drag.arm({ source: { kind: 'hand', id }, cards: [card] }, view);
+    },
+    [drag, hand]
+  );
+
+  let z = 10;
+  layout.order.forEach((c, i) => {
+    const isSel = selected === c.id;
+    const fromDrop = drawFrom && drawFrom.id === c.id ? drawFrom : null;
+    cards.push(
+      <SlideCard
+        key={`${deal}-${c.id}`}
+        card={c}
+        x={layout.xs[i]}
+        y={handY - (isSel ? 12 : 0)}
+        w={cardW}
+        h={cardH}
+        fromX={fromDrop ? fromDrop.x : stockX}
+        fromY={fromDrop ? fromDrop.y : pileY}
+        z={z++}
+        selected={isSel}
+        disabled={myTurnDiscard && c.id === game.takenFromDiscard}
+        showIndexSuit
+        ringColor={skin.accent}
+        marker={game.drawn === c.id && game.current === 0 && game.phase === 'discard' ? skin.accent : undefined}
+        cardBack={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+        onPress={myTurnDiscard ? onCard : undefined}
+        onPressIn={myTurn ? onHandPressIn : undefined}
+        hidden={drag.draggingIds.has(c.id)}
+        snap={drag.landedIds.has(c.id)}
+      />
+    );
   });
+  const meldBars = layout.bars;
 
   // Opponent hand (face down, revealed after the hand ends)
   const opp = game.hands[1];
@@ -372,12 +632,15 @@ const GinBoard = React.memo(function GinBoard({
         ringColor={skin.accent}
         cardBack={skin.cardBack}
         cardBackArt={skin.cardBackArt}
+        hidden={drag.draggingIds.has(c.id)}
+        snap={drag.landedIds.has(c.id)}
       />
     );
   });
 
-  const myDraw = game.phase === 'draw' && game.current === 0;
   const dw = arrangement.deadwoodValue;
+  // While the stock's top card is carried, show what is left underneath
+  const stockShown = game.stock.length - (drag.draggingIds.has(STOCK_DRAG_ID) ? 1 : 0);
 
   let status: string;
   if (game.phase === 'draw') {
@@ -397,7 +660,7 @@ const GinBoard = React.memo(function GinBoard({
   }
 
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {/* Table felt behind the piles */}
       <View
         style={[
@@ -413,13 +676,16 @@ const GinBoard = React.memo(function GinBoard({
         ]}
       />
 
-      {/* Stock */}
+      {/* Stock (tap or drag its top card into the hand) */}
       <Pressable
+        ref={stockRef}
         onPress={onStock}
+        onPressIn={onStockPressIn}
         disabled={!myDraw}
+        {...PRESS_NOW}
         style={[styles.pile, { left: stockX, top: pileY, width: pw, height: ph }]}
       >
-        {game.stock.length > 0 ? (
+        {stockShown > 0 ? (
           <PlayingCard
             card={{ id: 'stock', suit: 'spades', rank: 1, faceUp: false }}
             width={pw}
@@ -488,9 +754,12 @@ const GinBoard = React.memo(function GinBoard({
       {cards}
 
       {/* Discard tap target above the top card */}
-      {myDraw && game.discard.length > 0 && (
+      {myDraw && discardTop && (
         <Pressable
+          ref={discardHitRef}
           onPress={onDiscardPile}
+          onPressIn={onDiscardPressIn}
+          {...PRESS_NOW}
           style={[
             styles.pile,
             styles.discardHit,
@@ -498,6 +767,54 @@ const GinBoard = React.memo(function GinBoard({
           ]}
         />
       )}
+
+      {/* Drop zones (box-none: taps still reach the cards) */}
+      {myTurnDiscard && (
+        <DropZone
+          drag={drag}
+          id="discard"
+          target={DISCARD_TARGET}
+          land={{ x: 0, y: 0 }}
+          highlightColor={skin.accent}
+          style={[styles.pile, styles.dropLayer, { left: discardX, top: pileY, width: pw, height: ph }]}
+        />
+      )}
+      {myDraw && (
+        <>
+          <DropZone
+            drag={drag}
+            id="draw-stock"
+            target={drawStockTarget}
+            land={{ x: stockLandX, y: handY - infoY }}
+            highlightColor={skin.accent}
+            style={[styles.pile, styles.dropLayer, { left: 0, top: infoY, width, height: height - infoY }]}
+          />
+          <DropZone
+            drag={drag}
+            id="draw-discard"
+            target={drawDiscardTarget}
+            land={{ x: discardLandX, y: handY - infoY }}
+            highlightColor={skin.accent}
+            style={[styles.pile, styles.dropLayer, { left: 0, top: infoY, width, height: height - infoY }]}
+          />
+        </>
+      )}
+      {myTurn &&
+        slotTargets.map((t, i) => (
+          <DropZone
+            key={`slot${i}`}
+            drag={drag}
+            id={`slot${i}`}
+            target={t}
+            land={{ x: 0, y: 0 }}
+            highlightColor={skin.accent}
+            style={[
+              styles.pile,
+              styles.dropLayer,
+              { left: slots.x0 + i * slots.step, top: handY, width: cardW, height: cardH },
+            ]}
+          />
+        ))}
 
       {summary && revealed && (
         <HandSummary
@@ -509,7 +826,7 @@ const GinBoard = React.memo(function GinBoard({
           onNext={onNextHand}
         />
       )}
-    </View>
+    </DragArena>
   );
 });
 
@@ -663,6 +980,7 @@ const styles = StyleSheet.create({
   pile: { position: 'absolute' },
   emptySlot: { borderWidth: 2, borderStyle: 'dashed', borderRadius: 8 },
   discardHit: { zIndex: 50, elevation: 50, borderWidth: 2.5, borderRadius: 8 },
+  dropLayer: { zIndex: 800 },
   countPill: {
     position: 'absolute',
     bottom: -6,

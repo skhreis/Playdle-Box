@@ -402,7 +402,7 @@ export default function ShopScreen() {
         {/* APP UI THEMES TAB */}
         {tab === 'themes' && (
           <View style={styles.themeList}>
-            {APP_THEMES.map((theme) => {
+            {[...APP_THEMES].sort((a, b) => a.price - b.price).map((theme) => {
               const owned = state.ownedIds.includes(theme.id);
               const equipped = state.equippedThemeId === theme.id;
               const name = language === 'ar' ? theme.nameAr : theme.nameEn;

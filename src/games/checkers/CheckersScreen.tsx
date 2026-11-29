@@ -10,6 +10,7 @@ import {
 } from '../../components/ArcadeShell';
 import { formatTime } from '../../components/GameHeader';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
@@ -29,6 +30,8 @@ import {
   legalMoves,
   rowOf,
 } from './engine';
+
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 
 interface PieceState {
   id: number;
@@ -137,7 +140,7 @@ export default function CheckersScreen() {
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const seconds = useGameTimer(result === null, roundKey);
-  const [difficulty, setDifficulty] = useState<Difficulty>('medium');
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('checkers.difficulty', 'medium', DIFFICULTIES);
   const [game, setGame] = useState<GameState>(newGameState);
   const [turn, setTurn] = useState<Turn>('player');
   const [selected, setSelected] = useState<number | null>(null);
@@ -300,7 +303,7 @@ export default function CheckersScreen() {
       }
       controls={
         <View style={styles.row}>
-          {(Object.keys(AI_DEPTH) as Difficulty[]).map((d) => (
+          {DIFFICULTIES.map((d) => (
             <ArcadeButton
               key={d}
               skin={skin}

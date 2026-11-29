@@ -1,4 +1,4 @@
-import type { CardData, Rank, Suit } from '../../components/PlayingCard';
+import type { CardData, Rank, Suit } from '../../components/cards';
 
 export type SuitCount = 1 | 2 | 4;
 
@@ -90,8 +90,15 @@ export function applyMove(state: SpiderState, from: number, index: number, to: n
   return { ...state, columns, moves: state.moves + 1 };
 }
 
+/**
+ * A row can be dealt when no column is empty. When fewer cards than columns
+ * are left on the table the gaps can never all be filled, so dealing is
+ * allowed anyway (otherwise the game would soft-lock with stock left).
+ */
 export function canDeal(state: SpiderState): boolean {
-  return state.stock.length >= COLUMN_COUNT && state.columns.every((c) => c.length > 0);
+  if (state.stock.length < COLUMN_COUNT) return false;
+  if (state.columns.every((c) => c.length > 0)) return true;
+  return state.columns.reduce((n, c) => n + c.length, 0) < COLUMN_COUNT;
 }
 
 export function dealRow(state: SpiderState): SpiderState {

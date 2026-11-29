@@ -6,6 +6,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
 import { AD_PACING_RULES } from '../../lib/ads/pacing';
+import type { Appearance } from '../../data/shopCatalog';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
 export default function SettingsScreen() {
@@ -13,6 +14,7 @@ export default function SettingsScreen() {
   const {
     state,
     activeTheme,
+    setAppearance,
     toggleHaptics,
     resetProgress,
     resetShopAdCooldown,
@@ -28,6 +30,12 @@ export default function SettingsScreen() {
   } = useAds();
 
   const totalSessionAds = session.interstitialsShown + session.rewardedShown;
+
+  const appearanceOptions: { id: Appearance; icon: keyof typeof Ionicons.glyphMap; label: string }[] = [
+    { id: 'system', icon: 'phone-portrait-outline', label: language === 'ar' ? 'النظام' : 'System' },
+    { id: 'light', icon: 'sunny', label: language === 'ar' ? 'فاتح' : 'Light' },
+    { id: 'dark', icon: 'moon', label: language === 'ar' ? 'داكن' : 'Dark' },
+  ];
 
   const handleResetProgress = () => {
     Alert.alert(t('resetConfirmTitle'), t('resetConfirmDesc'), [
@@ -104,6 +112,56 @@ export default function SettingsScreen() {
                 {t('arabic')}
               </Text>
             </Pressable>
+          </View>
+        </View>
+
+        {/* Appearance: light / dark mode */}
+        <View style={[styles.card, { backgroundColor: activeTheme.surface }]}>
+          <Text style={[styles.cardTitle, { color: activeTheme.text }, isRTL && styles.textRight]}>
+            {language === 'ar' ? 'المظهر' : 'Appearance'}
+          </Text>
+          <Text style={[styles.appearanceDesc, { color: activeTheme.textSecondary }, isRTL && styles.textRight]}>
+            {language === 'ar'
+              ? 'الوضع الداكن يعمل مع كل الثيمات والألعاب الجديدة'
+              : 'Dark mode works with every theme and the newer games'}
+          </Text>
+          <View style={[styles.langRow, isRTL && styles.rowReverse]}>
+            {appearanceOptions.map((o) => {
+              const active = state.appearance === o.id;
+              return (
+                <Pressable
+                  key={o.id}
+                  onPress={() => {
+                    setAppearance(o.id);
+                    triggerHaptic('light');
+                  }}
+                  style={[
+                    styles.langOption,
+                    styles.appearanceOption,
+                    { backgroundColor: activeTheme.bg },
+                    active && {
+                      backgroundColor: activeTheme.primaryLight,
+                      borderColor: activeTheme.primary,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={o.icon}
+                    size={16}
+                    color={active ? activeTheme.primary : activeTheme.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.langText,
+                      { color: activeTheme.textSecondary },
+                      active && { color: activeTheme.primary, fontWeight: '800' },
+                    ]}
+                  >
+                    {o.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
 
@@ -258,6 +316,8 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  appearanceDesc: { fontSize: 12, fontWeight: '600', marginTop: -4, marginBottom: 10 },
+  appearanceOption: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   safe: { flex: 1, backgroundColor: COLORS.bg },
   scroll: { padding: 16, gap: 14, paddingBottom: 32 },
   heading: { fontSize: 26, fontWeight: '900', color: COLORS.text },

@@ -74,6 +74,7 @@ function canPlaceWord(
   }
 
   let intersections = 0;
+  let prevExisting = false;
 
   for (let i = 0; i < word.length; i++) {
     const r = row + dr * i;
@@ -83,8 +84,14 @@ function canPlaceWord(
 
     if (existing !== null) {
       if (existing !== ch) return { ok: false, intersections: 0 };
+      // Two letters in a row already on the grid means this word would run
+      // along (or swallow) an existing word in the same direction, e.g.
+      // VALLEY over ALLEY: the grid would show one word for two clues.
+      if (prevExisting) return { ok: false, intersections: 0 };
+      prevExisting = true;
       intersections += 1;
     } else {
+      prevExisting = false;
       // Check perpendicular neighbors so we don't accidentally form invalid adjacent words
       if (direction === 'across') {
         if (r > 0 && grid[r - 1][c] !== null) return { ok: false, intersections: 0 };

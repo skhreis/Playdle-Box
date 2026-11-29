@@ -7,6 +7,7 @@ import {
   HudChip,
   useGameTimer,
 } from '../../components/ArcadeShell';
+import { CardDrag, DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
@@ -67,6 +68,24 @@ function locate(state: SpiderState, id: string): Selection | null {
   return null;
 }
 
+/** Best column for a tap-again auto move: same suit first, then any legal pile. */
+function autoTarget(state: SpiderState, sel: Selection): number {
+  const lead = state.columns[sel.col][sel.index];
+  let fallback = -1;
+  let empty = -1;
+  for (let c = 0; c < state.columns.length; c++) {
+    if (!canMove(state, sel.col, sel.index, c)) continue;
+    const dst = state.columns[c];
+    if (dst.length === 0) {
+      if (empty < 0) empty = c;
+      continue;
+    }
+    if (dst[dst.length - 1].suit === lead.suit) return c;
+    if (fallback < 0) fallback = c;
+  }
+  return fallback >= 0 ? fallback : empty;
+}
+
 interface BoardProps {
   game: SpiderState;
   width: number;
@@ -81,6 +100,7 @@ interface BoardProps {
   onCardPress: (id: string) => void;
   onColumnPress: (col: number) => void;
   onStockPress: () => void;
+  drag: CardDrag<Selection, number>;
 }
 
 const SpiderBoard = React.memo(function SpiderBoard({
@@ -97,6 +117,7 @@ const SpiderBoard = React.memo(function SpiderBoard({
   onCardPress,
   onColumnPress,
   onStockPress,
+  drag,
 }: BoardProps) {
   const lay = useMemo(() => spiderLayout(width, height), [width, height]);
   const { m } = lay;
@@ -147,10 +168,35 @@ const SpiderBoard = React.memo(function SpiderBoard({
   }, [game, lay, m, lastMoved, selection]);
 
   const shaking = useMemo(() => new Set(shakeIds), [shakeIds]);
+
+  const columnYs = useMemo(
+    () => game.columns.map((col) => columnOffsets(col, m, lay.tableauH)),
+    [game.columns, m, lay.tableauH]
+  );
+
+  // Touch down on a card: carry it and everything on top of it if it is a run.
+  const onCardPressIn = useCallback(
+    (id: string, view: ViewRef) => {
+      const loc = locate(game, id);
+      if (!loc) return;
+      const col = game.columns[loc.col];
+      if (!isRunFrom(col, loc.index)) return;
+      const ys = columnYs[loc.col];
+      drag.arm(
+        {
+          source: loc,
+          cards: col.slice(loc.index),
+          stackOffset: loc.index < col.length - 1 ? ys[loc.index + 1] - ys[loc.index] : m.faceUpOffset,
+        },
+        view
+      );
+    },
+    [columnYs, drag, game, m.faceUpOffset]
+  );
   const piles = Math.ceil(game.stock.length / COLUMN_COUNT);
 
   return (
-    <View style={{ width, height }}>
+    <DragArena drag={drag} style={{ width, height }}>
       {/* Foundations */}
       {Array.from({ length: RUNS_TO_WIN }, (_, r) => (
         <CardSlot
@@ -252,9 +298,36 @@ const SpiderBoard = React.memo(function SpiderBoard({
           shake={shaking.has(s.card.id) ? shake : undefined}
           skin={skin}
           onPress={onCardPress}
+          onPressIn={onCardPressIn}
+          hidden={drag.draggingIds.has(s.card.id)}
+          snap={drag.landedIds.has(s.card.id)}
         />
       ))}
-    </View>
+
+      {/* Drop piles: one per column, landing just below its last card */}
+      {game.columns.map((col, c) => {
+        const ys = columnYs[c];
+        const landY =
+          col.length === 0
+            ? 0
+            : Math.min(ys[col.length - 1] + m.faceUpOffset, Math.max(0, lay.tableauH - m.height));
+        return (
+          <DropZone
+            key={`drop${c}`}
+            drag={drag}
+            id={`col${c}`}
+            target={c}
+            land={{ x: 0, y: landY }}
+            highlightColor={skin.accent}
+            style={[
+              styles.abs,
+              styles.dropLayer,
+              { left: lay.colX(c), top: lay.tableauY, width: m.width, height: lay.tableauH },
+            ]}
+          />
+        );
+      })}
+    </DragArena>
   );
 });
 
@@ -360,6 +433,26 @@ export default function SpiderScreen() {
     [commit, game, shakeCards, triggerHaptic]
   );
 
+  const drag = useCardDrag<Selection, number>({
+    enabled: !result,
+    canDrop: (p, to) => canMove(game, p.source.col, p.source.index, to),
+    onDrop: (p, to) => {
+      triggerHaptic('light');
+      commit(applyMove(game, p.source.col, p.source.index, to), p.cards.map((c) => c.id));
+    },
+    onPickUp: () => setSelection(null),
+    renderCard: (card, w, h) => (
+      <PlayingCard
+        card={card}
+        width={w}
+        height={h}
+        compact={w < 44}
+        cardBackColors={skin.cardBack}
+        cardBackArt={skin.cardBackArt}
+      />
+    ),
+  });
+
   const onCardPress = useCallback(
     (id: string) => {
       if (result) return;
@@ -371,7 +464,14 @@ export default function SpiderScreen() {
           tryMove(selection, loc.col);
           return;
         }
-        if (loc.index !== selection.index && isRunFrom(col, loc.index)) {
+        if (loc.index === selection.index) {
+          // Tap the selected card again: send it to the best pile (like Solitaire).
+          const to = autoTarget(game, selection);
+          if (to >= 0) tryMove(selection, to);
+          else setSelection(null);
+          return;
+        }
+        if (isRunFrom(col, loc.index)) {
           setSelection(loc);
           triggerHaptic('light');
         } else {
@@ -483,6 +583,7 @@ export default function SpiderScreen() {
           onCardPress={onCardPress}
           onColumnPress={onColumnPress}
           onStockPress={onStockPress}
+          drag={drag}
         />
       )}
     </ArcadeShell>
@@ -492,6 +593,7 @@ export default function SpiderScreen() {
 const styles = StyleSheet.create({
   abs: { position: 'absolute' },
   emptyCol: { borderWidth: 1.5, borderStyle: 'dashed' },
+  dropLayer: { zIndex: 800 },
   stockBadge: {
     position: 'absolute',
     top: -6,

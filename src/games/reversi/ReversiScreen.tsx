@@ -9,6 +9,7 @@ import {
 } from '../../components/ArcadeShell';
 import { formatTime } from '../../components/GameHeader';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
+import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
@@ -22,6 +23,8 @@ import {
   initialBoard,
   legalMoves,
 } from './engine';
+
+const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 
 type Turn = 'player' | 'ai' | 'anim' | 'over';
 
@@ -83,7 +86,7 @@ export default function ReversiScreen() {
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
-  const [difficulty, setDifficulty] = useState<Difficulty>('medium');
+  const [difficulty, setDifficulty] = useGameSetting<Difficulty>('reversi.difficulty', 'medium', DIFFICULTIES);
   const [game, setGame] = useState<GameState>(freshGame);
   const [turn, setTurn] = useState<Turn>('player');
   const [notice, setNotice] = useState<string | null>(null);
@@ -202,7 +205,7 @@ export default function ReversiScreen() {
       }
       controls={
         <View style={styles.row}>
-          {(['easy', 'medium', 'hard'] as Difficulty[]).map((d) => (
+          {DIFFICULTIES.map((d) => (
             <ArcadeButton
               key={d}
               skin={skin}
