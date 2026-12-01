@@ -9,9 +9,10 @@ import {
   HudChip,
   useGameTimer,
 } from '../../components/ArcadeShell';
-import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
+import { DragArena, DropZone, useCardDrag, ViewHandle, ViewRef } from '../../components/CardDrag';
+import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import { formatTime } from '../../components/GameHeader';
-import { PlayingCard } from '../../components/PlayingCard';
+import { PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
@@ -22,6 +23,7 @@ import {
   aiBid,
   aiChooseCard,
   createSpadesMatch,
+  currentWinner,
   Difficulty,
   legalCards,
   nextRound,
@@ -30,17 +32,13 @@ import {
   resolveTrick,
   SpadesState,
 } from './engine';
+import { applyDemoMove, cardName, demoAiTurn, planSpadesDemo, seatDifficulty, spadesDemoDeal } from './demo';
 import { SlideCard } from './SlideCard';
 
 type LFn = (en: string, ar: string) => string;
 type Target = 300 | 200;
 
 const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
-
-/** The difficulty sets the opponents (West, East); your partner always plays at medium. */
-function seatDifficulty(seat: number, difficulty: Difficulty): Difficulty {
-  return seat === 2 ? 'medium' : difficulty;
-}
 
 export default function SpadesScreen() {
   const skin = useArcadeSkin('spades');
@@ -52,11 +50,17 @@ export default function SpadesScreen() {
   const [sweep, setSweep] = useState(false);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
   const secondsRef = useRef(0);
+  const registry = useViewRegistry();
+  const latestGame = useRef(game);
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
+  useEffect(() => {
+    latestGame.current = game;
+  }, [game]);
 
   const names = useMemo(
     () => [L('You', 'أنت'), L('West', 'الغرب'), L('Partner', 'الشريك'), L('East', 'الشرق')],
@@ -77,12 +81,20 @@ export default function SpadesScreen() {
   // AI turns, trick collection and the end of the match all run on timers
   useEffect(() => {
     if (result) return;
+    // During a demo the AI plays on a fixed random stream, so the scripted opening stays legal.
     if (game.phase === 'bidding' && game.current !== 0) {
-      const id = setTimeout(() => setGame(placeBid(game, game.current, aiBid(game, game.current, seatDifficulty(game.current, difficulty)))), 650);
+      const id = setTimeout(() => {
+        if (demoActive) setGame(demoAiTurn(game, difficulty));
+        else setGame(placeBid(game, game.current, aiBid(game, game.current, seatDifficulty(game.current, difficulty))));
+      }, 650);
       return () => clearTimeout(id);
     }
     if (game.phase === 'playing' && game.current !== 0) {
       const id = setTimeout(() => {
+        if (demoActive) {
+          setGame(demoAiTurn(game, difficulty));
+          return;
+        }
         const card = aiChooseCard(game, game.current, seatDifficulty(game.current, difficulty));
         setGame(playCard(game, game.current, card.id));
       }, 600);
@@ -117,7 +129,7 @@ export default function SpadesScreen() {
       }, 1600);
       return () => clearTimeout(id);
     }
-  }, [difficulty, game, result, L]);
+  }, [demoActive, difficulty, game, result, L]);
 
   const onPlay = useCallback(
     (id: string) => {
@@ -140,6 +152,121 @@ export default function SpadesScreen() {
     setGame((g) => (g.phase === 'round_end' ? nextRound(g) : g));
   }, [triggerHaptic]);
 
+  // "Watch a demo": a fixed deal against the AI (at your difficulty, with a
+  // fixed random stream) where your bid and first cards play by themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = spadesDemoDeal();
+    const plan = planSpadesDemo(difficulty);
+    if (plan.length === 0) return null;
+    const saved = { game: latestGame.current, sweep, result };
+
+    const moveSteps = plan.map(({ before, move }): DemoStep => {
+      if (move.kind === 'bid') {
+        return {
+          titleEn: 'Bid your tricks',
+          titleAr: 'اطلب أكلاتك',
+          textEn: `First, say how many tricks you expect to win. Count aces, kings and high spades: this hand is worth about ${move.bid}.`,
+          textAr: `أولاً، قل كم أكلة تتوقع أن تربح. عُدّ الآسات والملوك والبستوني العالي: هذه اليد تكفي لطلب ${move.bid} تقريباً.`,
+          waitFor: () => latestGame.current.phase === 'bidding' && latestGame.current.current === 0,
+          focus: () => registry.rect('sp-bid'),
+          run: () => {
+            if (applyDemoMove(latestGame.current, move)) onBid(move.bid);
+          },
+        };
+      }
+      const card = before.hands[0].find((c) => c.id === move.cardId)!;
+      const name = cardName(card);
+      const led = before.trick[0]?.card.suit;
+      const ledSym = led ? SUIT_SYMBOLS[led] : '';
+      const after = applyDemoMove(before, move);
+      const winning = after && after.trick.length ? currentWinner(after.trick).player : null;
+      const partnerAhead = before.trick.length > 0 && currentWinner(before.trick).player === 2;
+      let text: { titleEn: string; titleAr: string; textEn: string; textAr: string };
+      if (move.lesson === 'follow') {
+        const why =
+          winning === 0
+            ? { en: `The ${name} takes the lead in this trick.`, ar: `ورقة ${name} تتقدّم في هذه الأكلة.` }
+            : partnerAhead
+              ? { en: 'Your partner is already winning, so play low.', ar: 'شريكك يربح الأكلة، فالعب ورقة منخفضة.' }
+              : { en: `The ${name} can’t win it, so it’s a cheap card to give up.`, ar: `ورقة ${name} لن تربح، فهي ورقة رخيصة تتخلى عنها.` };
+        text = {
+          titleEn: 'Follow suit',
+          titleAr: 'اتبع النوع',
+          textEn: `${ledSym} was led, so you must play a ${ledSym} if you have one. ${why.en}`,
+          textAr: `بدأت الأكلة بـ${ledSym}، فعليك اللعب من النوع نفسه إن كان لديك. ${why.ar}`,
+        };
+      } else if (move.lesson === 'trump') {
+        text = {
+          titleEn: 'Spades are trump',
+          titleAr: 'البستوني هو الحاكم',
+          textEn: `You have no ${ledSym} left, so trump with the ${name}. Any spade beats every other suit.`,
+          textAr: `لم يبقَ لديك ${ledSym}، فاقطع بورقة ${name}. أي ورقة بستوني تغلب كل الأنواع الأخرى.`,
+        };
+      } else if (move.lesson === 'throw') {
+        text = {
+          titleEn: 'Throw off',
+          titleAr: 'تخلَّص من ورقة',
+          textEn: `You have no ${ledSym}, so give up a low card you don’t need: the ${name}.`,
+          textAr: `ليس لديك ${ledSym}، فتخلَّص من ورقة منخفضة لا تحتاجها: ${name}.`,
+        };
+      } else if (before.played.length === 0) {
+        text = {
+          titleEn: 'Lead a trick',
+          titleAr: 'ابدأ أكلة',
+          textEn: `You lead the first trick with the ${name}. Spades can’t be led until one has been played.`,
+          textAr: `تبدأ الأكلة الأولى بورقة ${name}. لا يجوز البدء بالبستوني قبل أن يُلعب.`,
+        };
+      } else {
+        text = {
+          titleEn: 'Your lead',
+          titleAr: 'دورك في البدء',
+          textEn: `You won the last trick, so you lead the next one. Play the ${name}.`,
+          textAr: `ربحت الأكلة السابقة، فتبدأ الأكلة التالية. العب ${name}.`,
+        };
+      }
+      return {
+        ...text,
+        waitFor: () => latestGame.current.phase === 'playing' && latestGame.current.current === 0,
+        focus: () => registry.union([card.id, 'sp-spot', ...before.trick.map((t) => t.card.id)]),
+        run: () => {
+          if (applyDemoMove(latestGame.current, move)) onPlay(move.cardId);
+        },
+      };
+    });
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setGame(deal);
+        setSweep(false);
+        setResult(null);
+      },
+      teardown: () => {
+        setGame(saved.game);
+        setSweep(saved.sweep);
+        setResult(saved.result);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: `You and your partner (top) play against West and East. Make the tricks your team bids; the first team to ${deal.target} wins.`,
+          textAr: `تلعب أنت وشريكك (في الأعلى) ضد الغرب والشرق. حقّقوا الأكلات التي طلبها فريقكم، وأول فريق يبلغ ${deal.target} يفوز.`,
+          focus: () => registry.union(['sp-table', ...deal.hands[0].map((c) => c.id)]),
+          readMs: 4200,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Win only the tricks you need: extras become bags, and every 10 bags cost 100. Save high spades for when they count.',
+          textAr: 'اربح الأكلات التي تحتاجها فقط: الزائدة تصبح أكياساً، وكل 10 أكياس تخصم 100. واحتفظ بالبستوني العالي لوقته.',
+        },
+      ],
+    };
+  }, [difficulty, onBid, onPlay, registry, result, sweep]);
+
   const usLabel = L('Us', 'نحن');
   const themLabel = L('Them', 'هم');
 
@@ -152,6 +279,7 @@ export default function SpadesScreen() {
   return (
     <ArcadeShell
       game="spades"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={() => newGame()}
       result={result}
@@ -211,6 +339,8 @@ export default function SpadesScreen() {
     >
       {({ width, height, celebrate }) => (
         <SpadesBoard
+          key={demoActive ? 'demo' : 'game'}
+          registry={registry}
           game={game}
           sweep={sweep}
           width={width}
@@ -231,6 +361,8 @@ export default function SpadesScreen() {
 /* ---------------------------------- Board ---------------------------------- */
 
 interface BoardProps {
+  /** Finds cards and table spots for demo spotlights. */
+  registry: ViewRegistry;
   game: SpadesState;
   sweep: boolean;
   width: number;
@@ -245,6 +377,7 @@ interface BoardProps {
 }
 
 const SpadesBoard = React.memo(function SpadesBoard({
+  registry,
   game,
   sweep,
   width,
@@ -380,6 +513,7 @@ const SpadesBoard = React.memo(function SpadesBoard({
         onPress={myTurn ? handleCard : undefined}
         onPressIn={myTurn ? onCardPressIn : undefined}
         hidden={drag.draggingIds.has(c.id)}
+        register={registry.tag(c.id)}
       />
     );
   });
@@ -403,6 +537,7 @@ const SpadesBoard = React.memo(function SpadesBoard({
         cardBack={skin.cardBack}
         cardBackArt={skin.cardBackArt}
         snap={drag.landedIds.has(tp.card.id)}
+        register={registry.tag(tp.card.id)}
       />
     );
   });
@@ -477,6 +612,8 @@ const SpadesBoard = React.memo(function SpadesBoard({
       />
 
       <View
+        ref={registry.tag('sp-table')}
+        collapsable={false}
         style={[
           styles.tableFelt,
           {
@@ -488,6 +625,13 @@ const SpadesBoard = React.memo(function SpadesBoard({
             borderColor: skin.border,
           },
         ]}
+      />
+      {/* Your spot on the table, for demo spotlights */}
+      <View
+        ref={registry.tag('sp-spot')}
+        collapsable={false}
+        pointerEvents="none"
+        style={{ position: 'absolute', left: mySpot.x, top: mySpot.y, width: tw, height: th }}
       />
 
       <DropZone
@@ -526,6 +670,7 @@ const SpadesBoard = React.memo(function SpadesBoard({
       {game.phase === 'bidding' && game.current === 0 && (
         <BidPicker
           key={`bid-${game.round}`}
+          register={registry.tag('sp-bid')}
           skin={skin}
           L={L}
           names={names}
@@ -596,6 +741,7 @@ function SeatBadge({
 }
 
 function BidPicker({
+  register,
   skin,
   L,
   names,
@@ -604,6 +750,8 @@ function BidPicker({
   height,
   onBid,
 }: {
+  /** Callback ref on the panel (demo spotlights). */
+  register?: (el: ViewHandle | null) => void;
   skin: ArcadeSkin;
   L: LFn;
   names: string[];
@@ -629,6 +777,8 @@ function BidPicker({
   return (
     <View style={[styles.overlay, { width, height }]}>
       <View
+        ref={register}
+        collapsable={false}
         style={[
           styles.panel,
           { width: panelW, backgroundColor: skin.surface, borderColor: skin.border },

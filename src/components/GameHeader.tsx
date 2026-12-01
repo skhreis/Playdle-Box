@@ -17,6 +17,8 @@ interface GameHeaderProps {
   rightSlot?: React.ReactNode;
   /** Shows the "?" how-to-play button (and the first-time tutorial) for this game. */
   tutorialGame?: AnyGameId;
+  /** Shows the "watch a demo" button. */
+  onDemo?: () => void;
 }
 
 export function GameHeader({
@@ -26,6 +28,7 @@ export function GameHeader({
   onBack,
   rightSlot,
   tutorialGame,
+  onDemo,
   darkText = false,
   showHints = true,
 }: GameHeaderProps & { darkText?: boolean; showHints?: boolean }) {
@@ -82,6 +85,24 @@ export function GameHeader({
           </View>
         )}
         {rightSlot}
+        {onDemo && (
+          <Pressable
+            onPress={() => {
+              triggerHaptic('light');
+              onDemo();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={isRTL ? 'شاهد عرضاً توضيحياً' : 'Watch a demo'}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.newBtn,
+              { backgroundColor: surfaceBg },
+              pressed && { opacity: 0.7 },
+            ]}
+          >
+            <Ionicons name="play" size={17} color={accentColor} />
+          </Pressable>
+        )}
         {tutorialGame && (
           <Pressable
             onPress={() => {

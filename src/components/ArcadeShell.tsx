@@ -22,6 +22,7 @@ import { VictoryModal } from './VictoryModal';
 import { DopamineBurst, DopamineEvent } from './DopamineBurst';
 import { ExtraGameId, getExtraGame } from '../games/registry';
 import { useArcadeSkin } from '../hooks/useArcadeSkin';
+import { DemoScript, useGameDemo } from './GameDemo';
 import { useLocalText } from '../hooks/useLocalText';
 import type { ArcadeSkin } from '../data/extraSkins';
 import { RADIUS, SHADOWS } from '../theme';
@@ -76,6 +77,11 @@ interface ArcadeShellProps {
   /** Game buttons: below the board in portrait, in the side column in landscape. */
   controls?: React.ReactNode;
   children: (area: ArcadeArea) => React.ReactNode;
+  /**
+   * Optional "watch a demo" walkthrough: returns the script to play (see
+   * GameDemo). Rounds started or finished during a demo never count.
+   */
+  demo?: () => DemoScript | null;
 }
 
 export function ArcadeShell({
@@ -86,6 +92,7 @@ export function ArcadeShell({
   hud,
   controls,
   children,
+  demo: buildDemo,
 }: ArcadeShellProps) {
   const router = useRouter();
   const { language, isRTL } = useLanguage();
@@ -101,13 +108,17 @@ export function ArcadeShell({
   const [dopamine, setDopamine] = useState<DopamineEvent | null>(null);
   const [entrance] = useState(() => new Animated.Value(0));
   const recordedRoundRef = useRef<number | null>(null);
-  const startedRoundRef = useRef<number | null>(null);
+  // Every round key ever shown; a key is counted as "played" only once and
+  // never when it first appeared during a demo.
+  const seenRoundsRef = useRef(new Set<number>());
+  const demo = useGameDemo(buildDemo, skin.accent);
+  const demoRunning = demo.running;
 
   // Count a game played for every new round
   useEffect(() => {
-    if (startedRoundRef.current === roundKey) return;
-    startedRoundRef.current = roundKey;
-    recordGameStart(game);
+    if (seenRoundsRef.current.has(roundKey)) return;
+    seenRoundsRef.current.add(roundKey);
+    if (!demoRunning) recordGameStart(game);
     entrance.setValue(0);
     Animated.spring(entrance, {
       toValue: 1,
@@ -115,11 +126,13 @@ export function ArcadeShell({
       tension: 70,
       useNativeDriver: true,
     }).start();
-  }, [entrance, game, recordGameStart, roundKey]);
+  }, [demoRunning, entrance, game, recordGameStart, roundKey]);
 
   // Record the round result once
   useEffect(() => {
-    if (!result || recordedRoundRef.current === roundKey) return;
+    // A demo's result is never recorded, and must not mark the player's own
+    // round (same key) as already recorded either.
+    if (!result || demoRunning || recordedRoundRef.current === roundKey) return;
     recordedRoundRef.current = roundKey;
     if (result.outcome === 'win') {
       triggerHaptic('success');
@@ -133,7 +146,7 @@ export function ArcadeShell({
       triggerHaptic('error');
     }
     recordGameCompleted();
-  }, [game, meta.winCoins, meta.winXp, recordGameCompleted, recordGameWin, result, roundKey, triggerHaptic]);
+  }, [demoRunning, game, meta.winCoins, meta.winXp, recordGameCompleted, recordGameWin, result, roundKey, triggerHaptic]);
 
   const celebrate = useCallback(
     (label: string, color?: string) => {
@@ -199,8 +212,9 @@ export function ArcadeShell({
         accentColor={skin.accent}
         darkText={skin.isDark}
         showHints={false}
-        onNewGame={onNewGame}
+        onNewGame={demoRunning ? undefined : onNewGame}
         tutorialGame={game}
+        onDemo={buildDemo && !demoRunning ? demo.start : undefined}
       />
 
       {isLandscape ? (
@@ -227,8 +241,10 @@ export function ArcadeShell({
 
       <DopamineBurst event={dopamine} />
 
+      {demo.overlay}
+
       <VictoryModal
-        visible={result?.outcome === 'win'}
+        visible={result?.outcome === 'win' && !demoRunning}
         title={result?.title ?? L('You win!', 'لقد فزت!')}
         subtitle={result?.subtitle}
         coinsEarned={meta.winCoins}
@@ -238,7 +254,7 @@ export function ArcadeShell({
         onBackToHub={handleBackAfterRound}
       />
 
-      <Modal visible={result?.outcome === 'loss'} transparent animationType="fade" statusBarTranslucent>
+      <Modal visible={result?.outcome === 'loss' && !demoRunning} transparent animationType="fade" statusBarTranslucent>
         <View style={styles.backdrop}>
           <View style={[styles.lossCard, { backgroundColor: skin.surface, borderColor: skin.border }]}>
             <View style={[styles.lossIcon, { backgroundColor: skin.surfaceAlt }]}>

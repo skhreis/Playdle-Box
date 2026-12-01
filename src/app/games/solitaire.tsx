@@ -25,6 +25,13 @@ import { VictoryModal } from '../../components/VictoryModal';
 import { TutorialModal, useTutorial } from '../../components/TutorialModal';
 import { NeedHintsModal } from '../../components/NeedHintsModal';
 import { DopamineBurst, DopamineEvent } from '../../components/DopamineBurst';
+import { DemoScript, DemoStep, rectIn, useGameDemo } from '../../components/GameDemo';
+import { rankLabel } from '../../components/cards';
+import {
+  applySolitaireDemoMove,
+  planSolitaireDemo,
+  solitaireDemoDeal,
+} from '../../games/solitaire/demo';
 import {
   canAutoComplete,
   canPlaceOnFoundation,
@@ -176,6 +183,8 @@ export default function SolitaireScreen() {
   const [autoCompleting, setAutoCompleting] = useState(false);
   const [needHintsOpen, setNeedHintsOpen] = useState(false);
   const [dopamine, setDopamine] = useState<DopamineEvent | null>(null);
+  // True while "watch a demo" plays its fixed deal (no timer, stats or rewards).
+  const [demoActive, setDemoActive] = useState(false);
 
   // Live arena dimensions & screen origin
   const [arena, setArena] = useState(() => ({ w: winW, h: Math.max(260, winH - 52) }));
@@ -215,10 +224,10 @@ export default function SolitaireScreen() {
   }, [recordGameStart]);
 
   useEffect(() => {
-    if (won) return;
+    if (won || demoActive) return;
     const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(timer);
-  }, [won]);
+  }, [won, demoActive]);
 
   const triggerDopamine = useCallback((label: string, color?: string) => {
     dopamineIdRef.current += 1;
@@ -246,7 +255,7 @@ export default function SolitaireScreen() {
         foundationStreakRef.current = 0;
       }
 
-      if (isSolitaireWon(next)) {
+      if (isSolitaireWon(next) && !demoActive) {
         setWon(true);
         setAutoCompleting(false);
         triggerHaptic('success');
@@ -261,6 +270,7 @@ export default function SolitaireScreen() {
     },
     [
       t,
+      demoActive,
       recordGameCompleted,
       recordGameWin,
       seconds,
@@ -298,7 +308,7 @@ export default function SolitaireScreen() {
     activeDragRef.current = null;
     returningRef.current = false;
     foundationStreakRef.current = 0;
-    recordGameStart('solitaire');
+    if (!demoActive) recordGameStart('solitaire');
   };
 
   const applyMove = useCallback(
@@ -865,6 +875,157 @@ export default function SolitaireScreen() {
     won,
   ]);
 
+  /**
+   * Window rectangle around demo targets: card ids (wherever they are now in
+   * the latest game), 'stock', 'waste' or 'found:<index>'.
+   */
+  const demoRect = useCallback(
+    (keys: string[]) => {
+      const g = gameRef.current;
+      const boxes: { x: number; y: number; w: number; h: number }[] = [];
+      const card = (x: number, y: number) => boxes.push({ x, y, w: layout.cardW, h: layout.cardH });
+      const found = (f: number) => {
+        const s = layout.foundationSlots[f];
+        boxes.push({ x: s.x, y: s.y, w: layout.foundW, h: layout.foundH });
+      };
+      for (const k of keys) {
+        if (k === 'stock') card(layout.stockPos.x, layout.stockPos.y);
+        else if (k === 'waste') card(layout.wastePos.x, layout.wastePos.y);
+        else if (k.startsWith('found:')) found(Number(k.slice(6)));
+        else if (g.waste[g.waste.length - 1]?.id === k) card(layout.wastePos.x, layout.wastePos.y);
+        else {
+          const f = g.foundations.findIndex((p) => p[p.length - 1]?.id === k);
+          if (f >= 0) {
+            found(f);
+            continue;
+          }
+          g.tableau.forEach((col, c) => {
+            const i = col.findIndex((cd) => cd.id === k);
+            if (i < 0) return;
+            const slot = layout.tableauCols[c];
+            card(slot.x, slot.y + getColumnOffsets(col).offsets[i]);
+          });
+        }
+      }
+      if (boxes.length === 0) return Promise.resolve(null);
+      const x = Math.min(...boxes.map((b) => b.x));
+      const y = Math.min(...boxes.map((b) => b.y));
+      const right = Math.max(...boxes.map((b) => b.x + b.w));
+      const bottom = Math.max(...boxes.map((b) => b.y + b.h));
+      return rectIn(arenaViewRef.current, x, y, right - x, bottom - y);
+    },
+    [getColumnOffsets, layout]
+  );
+
+  // "Watch a demo": a fixed Draw 1 deal whose first moves play by themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = solitaireDemoDeal();
+    const plan = planSolitaireDemo(deal);
+    if (plan.length === 0) return null;
+    const saved = {
+      game: gameRef.current,
+      history,
+      selection,
+      hint,
+      autoCompleting,
+      streak: foundationStreakRef.current,
+    };
+    const name = (c: CardData) => `${rankLabel(c.rank)}${SUIT_SYMBOLS[c.suit]}`;
+
+    let s = deal;
+    const moveSteps: DemoStep[] = [];
+    for (const m of plan) {
+      const before = s;
+      const next = applySolitaireDemoMove(s, m);
+      if (!next) break;
+      s = next;
+      const run = () => {
+        const moved = applySolitaireDemoMove(gameRef.current, m);
+        if (moved) applyMove(moved);
+      };
+      if (m.kind === 'column') {
+        const moving = before.tableau[m.from].slice(m.index);
+        const onto = before.tableau[m.to][before.tableau[m.to].length - 1];
+        const reveals = m.index > 0;
+        const ids = [...moving.map((c) => c.id), onto.id];
+        moveSteps.push({
+          titleEn: 'Build down',
+          titleAr: 'رتّب تنازلياً',
+          textEn:
+            `Move the ${name(moving[0])} onto the ${name(onto)}: one rank lower and the other colour.` +
+            (reveals ? ' This turns over a hidden card.' : ''),
+          textAr:
+            `انقل ${name(moving[0])} إلى ${name(onto)}: أقل منها برتبة ومن اللون الآخر.` +
+            (reveals ? ' وهكذا تنكشف ورقة مخفية.' : ''),
+          focus: () => demoRect(ids),
+          run,
+        });
+      } else if (m.kind === 'draw') {
+        moveSteps.push({
+          titleEn: 'Draw from the stock',
+          titleAr: 'اسحب من الكومة',
+          textEn: 'No more good column moves? Tap the stock to turn over a card, then play it on a column or a foundation.',
+          textAr: 'لا توجد حركات جيدة في الأعمدة؟ اضغط الكومة لقلب ورقة، ثم العبها على عمود أو على المؤسسة.',
+          focus: () => demoRect(['stock', 'waste']),
+          run,
+        });
+      } else {
+        const ace =
+          m.kind === 'wasteAce'
+            ? before.waste[before.waste.length - 1]
+            : before.tableau[m.col][before.tableau[m.col].length - 1];
+        moveSteps.push({
+          titleEn: 'Aces go up',
+          titleAr: 'الآس إلى المؤسسة',
+          textEn: `Send the ${name(ace)} to a foundation. Each one starts with an Ace, then 2, 3 and up in the same suit.`,
+          textAr: `أرسل ${name(ace)} إلى المؤسسة. تبدأ كل كومة بالآس، ثم 2 و3 تصاعدياً من النوع نفسه.`,
+          focus: () => demoRect([ace.id, `found:${m.f}`]),
+          run,
+        });
+      }
+    }
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setGame(deal);
+        setHistory([]);
+        setSelection(null);
+        setHint(null);
+        setAutoCompleting(false);
+        foundationStreakRef.current = 0;
+      },
+      teardown: () => {
+        setGame(saved.game);
+        setHistory(saved.history);
+        setSelection(saved.selection);
+        setHint(saved.hint);
+        setAutoCompleting(saved.autoCompleting);
+        foundationStreakRef.current = saved.streak;
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Build the four foundations, each one suit from Ace up to King. You win when all 52 cards are there.',
+          textAr: 'رتّب أكوام المؤسسة الأربع، كل كومة من نوع واحد من الآس حتى الملك. تفوز حين تصل الأوراق الـ52 كلها إليها.',
+          focus: () => demoRect(['found:0', 'found:1', 'found:2', 'found:3']),
+          readMs: 4200,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Turn over hidden cards early, and save empty columns for Kings. Stuck? Use Undo or a Hint. Good luck!',
+          textAr: 'اكشف الأوراق المخفية مبكراً، واترك الأعمدة الفارغة للملوك. علقت؟ استخدم التراجع أو التلميح. بالتوفيق!',
+        },
+      ],
+    };
+  }, [applyMove, autoCompleting, demoRect, hint, history, selection]);
+
+  const demo = useGameDemo(buildDemo, solitaireSkin.accent);
+
   const handleUndo = () => {
     if (history.length === 0 || autoCompleting || won) return;
     const prev = history[history.length - 1];
@@ -1014,6 +1175,20 @@ export default function SolitaireScreen() {
           >
             <Ionicons name="help" size={17} color={solitaireSkin.accentDark} />
           </Pressable>
+
+          {!demo.running && (
+            <Pressable
+              onPress={() => {
+                triggerHaptic('light');
+                demo.start();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={isRTL ? 'شاهد عرضاً توضيحياً' : 'Watch a demo'}
+              style={styles.hudIconBtn}
+            >
+              <Ionicons name="play" size={16} color={solitaireSkin.accentDark} />
+            </Pressable>
+          )}
 
           <Pressable onPress={handleHint} style={styles.hudHintBtn}>
             <Ionicons name="bulb" size={14} color={COLORS.goldDark} />
@@ -1281,7 +1456,7 @@ export default function SolitaireScreen() {
       />
 
       <VictoryModal
-        visible={won}
+        visible={won && !demo.running}
         coinsEarned={50}
         accentColors={solitaireSkin.gradient}
         stats={[
@@ -1291,6 +1466,8 @@ export default function SolitaireScreen() {
         onPlayAgain={handlePlayAgain}
         onBackToHub={handleBackToHub}
       />
+
+      {demo.overlay}
     </SafeAreaView>
   );
 }

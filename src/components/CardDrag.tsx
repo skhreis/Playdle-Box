@@ -50,7 +50,7 @@ export interface DragPayload<S> {
   stackOffset?: number;
 }
 
-interface Rect {
+export interface Rect {
   x: number;
   y: number;
   width: number;
@@ -137,7 +137,7 @@ const useNative = Platform.OS !== 'web';
 const WEB_ARENA: ViewStyle =
   Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none' } as ViewStyle) : {};
 
-function measure(node: ViewHandle | null): Promise<Rect | null> {
+export function measureNode(node: ViewHandle | null): Promise<Rect | null> {
   const el = node as (ViewHandle & { getBoundingClientRect?: () => DOMRect }) | null;
   if (!el) return Promise.resolve(null);
   if (Platform.OS === 'web' && typeof el.getBoundingClientRect === 'function') {
@@ -215,11 +215,11 @@ class DragController<S, T> {
   }
 
   refreshGeometry() {
-    measure(this.arenaNode).then((r) => {
+    measureNode(this.arenaNode).then((r) => {
       if (r) this.arenaRect = r;
     });
     this.zones.forEach((z) => {
-      measure(z.ref.current).then((r) => {
+      measureNode(z.ref.current).then((r) => {
         z.rect = r;
       });
     });
@@ -232,7 +232,7 @@ class DragController<S, T> {
     }
     const entry: Armed<S> = { payload, rect: null, ref };
     this.armed = entry;
-    measure(ref.current).then((r) => {
+    measureNode(ref.current).then((r) => {
       entry.rect = r;
     });
     this.refreshGeometry();
@@ -240,7 +240,7 @@ class DragController<S, T> {
 
   registerZone(id: string, entry: Omit<ZoneEntry<T>, 'rect'>) {
     this.zones.set(id, { ...entry, rect: this.zones.get(id)?.rect ?? null });
-    measure(entry.ref.current).then((r) => {
+    measureNode(entry.ref.current).then((r) => {
       const z = this.zones.get(id);
       if (z && z.ref === entry.ref) z.rect = r;
     });

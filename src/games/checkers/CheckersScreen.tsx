@@ -14,6 +14,9 @@ import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
+import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
+import type { Rect, ViewHandle } from '../../components/CardDrag';
+import { checkersDemoAiMove, checkersDemoBoard, planCheckersDemo, sameMove } from './demo';
 import {
   AI_DEPTH,
   Board,
@@ -61,8 +64,7 @@ type Turn = 'player' | 'ai' | 'anim' | 'over';
 
 const STEP_MS = 170;
 
-function newGameState(): GameState {
-  const board = initialBoard();
+function newGameState(board: Board = initialBoard()): GameState {
   const pieces: PieceState[] = [];
   board.forEach((v, sq) => {
     if (v !== 0) {
@@ -133,23 +135,46 @@ function contrastOn(hex: string): string {
   return lum > 0.6 ? '#1F2937' : '#FFFFFF';
 }
 
+/** Window rectangle around some squares of the board tagged 'board'. */
+async function squaresRect(registry: ViewRegistry, sqs: number[]): Promise<Rect | null> {
+  const b = await registry.rect('board');
+  if (!b) return null;
+  const s = b.width / 8;
+  const rows = sqs.map(rowOf);
+  const cols = sqs.map(colOf);
+  const r0 = Math.min(...rows);
+  const c0 = Math.min(...cols);
+  return {
+    x: b.x + c0 * s,
+    y: b.y + r0 * s,
+    width: (Math.max(...cols) - c0 + 1) * s,
+    height: (Math.max(...rows) - r0 + 1) * s,
+  };
+}
+
 export default function CheckersScreen() {
   const skin = useArcadeSkin('checkers');
   const L = useLocalText();
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
   const [difficulty, setDifficulty] = useGameSetting<Difficulty>('checkers.difficulty', 'medium', DIFFICULTIES);
-  const [game, setGame] = useState<GameState>(newGameState);
+  const [game, setGame] = useState<GameState>(() => newGameState());
   const [turn, setTurn] = useState<Turn>('player');
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [jumpToken, setJumpToken] = useState(0);
+  const registry = useViewRegistry();
   const secondsRef = useRef(0);
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
+  const latest = useRef({ game, turn });
+  useEffect(() => {
+    latest.current = { game, turn };
+  }, [game, turn]);
 
   const newGame = useCallback(() => {
     setGame(newGameState());
@@ -229,25 +254,35 @@ export default function CheckersScreen() {
   useEffect(() => {
     if (turn !== 'ai') return;
     const id = setTimeout(() => {
-      const move = chooseAiMove(game.board, AI_DEPTH[difficulty]);
+      // In the demo the AI's replies are seeded, so the scripted moves stay legal.
+      const move = demoActive
+        ? checkersDemoAiMove(game.board, game.yourMoves - 1)
+        : chooseAiMove(game.board, AI_DEPTH[difficulty]);
       if (!move) return;
       setGame((g) => withMove(g, move, -1));
       setTurn('anim');
     }, 320);
     return () => clearTimeout(id);
-  }, [difficulty, game.board, turn]);
+  }, [demoActive, difficulty, game.board, game.yourMoves, turn]);
+
+  const playMove = useCallback(
+    (target: Move) => {
+      triggerHaptic(target.captures.length ? 'medium' : 'light');
+      if (target.captures.length >= 2) setJumpToken((t) => t + 1);
+      setSelected(null);
+      setNotice(null);
+      setGame((g) => withMove(g, target, 1));
+      setTurn('anim');
+    },
+    [triggerHaptic]
+  );
 
   const onSquare = useCallback(
     (sq: number) => {
       if (turn !== 'player') return;
       const target = targets.get(sq);
       if (target) {
-        triggerHaptic(target.captures.length ? 'medium' : 'light');
-        if (target.captures.length >= 2) setJumpToken((t) => t + 1);
-        setSelected(null);
-        setNotice(null);
-        setGame((g) => withMove(g, target, 1));
-        setTurn('anim');
+        playMove(target);
         return;
       }
       const v = game.board[sq];
@@ -269,8 +304,98 @@ export default function CheckersScreen() {
       }
       setSelected(null);
     },
-    [L, game.board, playerMoves, targets, triggerHaptic, turn]
+    [L, game.board, playMove, playerMoves, targets, triggerHaptic, turn]
   );
+
+  // "Watch a demo": a set position where a step traps an AI piece, the jump
+  // is forced, and the jumping piece is crowned next move.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const start = checkersDemoBoard();
+    const plan = planCheckersDemo(start);
+    if (plan.length === 0) return null;
+    const saved = { game: latest.current.game, turn: latest.current.turn, selected, notice, result };
+    const myTurn = () => latest.current.turn === 'player';
+
+    const moveSteps: DemoStep[] = plan.map((p) => {
+      const m = p.move;
+      const to = m.path[m.path.length - 1];
+      const run = () => {
+        const { game: g, turn: t } = latest.current;
+        if (t !== 'player') return;
+        const legal = legalMoves(g.board, 1).find((x) => sameMove(x, m));
+        if (legal) playMove(legal);
+      };
+      const focus = () => squaresRect(registry, [m.from, ...m.captures, to]);
+      if (p.kind === 'step') {
+        return {
+          titleEn: 'Move diagonally',
+          titleAr: 'تحرّك قطرياً',
+          textEn: 'Pieces move one square diagonally forward on dark squares. This step traps the AI piece in front.',
+          textAr: 'تتحرك القطع مربعاً واحداً قطرياً إلى الأمام على المربعات الداكنة. هذه النقلة تحاصر قطعة الكمبيوتر أمامها.',
+          focus,
+          waitFor: myTurn,
+          run,
+        };
+      }
+      if (p.kind === 'jump') {
+        return {
+          titleEn: 'Jumps are forced',
+          titleAr: 'الأسر إجباري',
+          textEn: 'When you can jump, you must. Hop over the AI piece to capture it and land on the empty square behind.',
+          textAr: 'إذا أمكنك القفز فهو إجباري. اقفز فوق قطعة الكمبيوتر لتأسرها وتنزل في المربع الفارغ خلفها.',
+          focus,
+          waitFor: myTurn,
+          run,
+        };
+      }
+      return {
+        titleEn: 'Crown a king',
+        titleAr: 'توّج ملكاً',
+        textEn: 'Reach the far row and your piece becomes a king. Kings move backward too, so they are hard to trap.',
+        textAr: 'ابلغ الصف الأخير لتصبح قطعتك ملكاً. الملك يتحرك للخلف أيضاً، فيصعب حصاره.',
+        focus,
+        waitFor: myTurn,
+        run,
+      };
+    });
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setGame(newGameState(start));
+        setTurn('player');
+        setSelected(null);
+        setNotice(null);
+        setResult(null);
+      },
+      teardown: () => {
+        setGame(saved.game);
+        setTurn(saved.turn);
+        setSelected(saved.selected);
+        setNotice(saved.notice);
+        setResult(saved.result);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Capture every AI piece, or leave it with no move, to win. Your pieces start at the bottom.',
+          textAr: 'تفوز بأسر كل قطع الكمبيوتر أو بمنعه من الحركة. قطعك تبدأ من الأسفل.',
+          focus: () => registry.rect('board'),
+          readMs: 3800,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Keep your back row filled to stop AI kings, and only offer a trade when it leaves you ahead.',
+          textAr: 'أبقِ صفك الخلفي ممتلئاً لتمنع ملوك الكمبيوتر، ولا تقبل المبادلة إلا إذا بقيت متقدماً.',
+          waitFor: myTurn,
+        },
+      ],
+    };
+  }, [notice, playMove, registry, result, selected]);
 
   const turnLabel =
     turn === 'player'
@@ -290,6 +415,7 @@ export default function CheckersScreen() {
   return (
     <ArcadeShell
       game="checkers"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -324,6 +450,8 @@ export default function CheckersScreen() {
         <>
           <Celebrator token={jumpToken} celebrate={celebrate} label={L('Multi-jump!', 'قفزة متعددة!')} />
           <CheckersBoard
+            key={demoActive ? 'demo' : 'game'}
+            register={registry.tag('board')}
             size={Math.floor(Math.min(width, height) / 8)}
             skin={skin}
             game={game}
@@ -360,6 +488,7 @@ function Celebrator({
 /* --------------------------------- Board --------------------------------- */
 
 const CheckersBoard = memo(function CheckersBoard({
+  register,
   size,
   skin,
   game,
@@ -367,6 +496,7 @@ const CheckersBoard = memo(function CheckersBoard({
   targets,
   onSquare,
 }: {
+  register: (el: ViewHandle | null) => void;
   size: number;
   skin: ArcadeSkin;
   game: GameState;
@@ -407,7 +537,7 @@ const CheckersBoard = memo(function CheckersBoard({
         },
       ]}
     >
-      <View style={{ width: boardPx, height: boardPx }}>
+      <View ref={register} collapsable={false} style={{ width: boardPx, height: boardPx }}>
         {squares}
         {game.pieces.map((p) => (
           <Piece

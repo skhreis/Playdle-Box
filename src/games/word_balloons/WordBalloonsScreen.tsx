@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Ellipse, Path } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -16,7 +16,9 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
-import { useStableCallback } from '../words/useLatest';
+import { DemoScript, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
+import { useLatest, useStableCallback } from '../words/useLatest';
+import { planWordBalloonsDemo, wordBalloonsDemoDeal } from './demo';
 import {
   BALLOON_COUNT,
   BalloonRound,
@@ -228,6 +230,7 @@ interface BoardProps {
   skin: ArcadeSkin;
   category: string;
   categoryLabel: string;
+  registry: ViewRegistry;
 }
 
 const BalloonBoard = memo(function BalloonBoard({
@@ -239,6 +242,7 @@ const BalloonBoard = memo(function BalloonBoard({
   skin,
   category,
   categoryLabel,
+  registry,
 }: BoardProps) {
   const set = useMemo(() => new Set(guessed), [guessed]);
   const misses = wrongCount(round.word, set);
@@ -258,7 +262,7 @@ const BalloonBoard = memo(function BalloonBoard({
   );
 
   return (
-    <View style={[styles.board, { width, height }]}>
+    <View ref={registry.tag('board')} collapsable={false} style={[styles.board, { width, height }]}>
       <LinearGradient
         colors={skin.gradient}
         start={{ x: 0, y: 0 }}
@@ -269,7 +273,7 @@ const BalloonBoard = memo(function BalloonBoard({
         <Text style={styles.tagText}>{category}</Text>
       </LinearGradient>
 
-      <View style={[styles.balloonRow, { height: balloonAreaH }]}>
+      <View ref={registry.tag('balloons')} collapsable={false} style={[styles.balloonRow, { height: balloonAreaH }]}>
         {colors.slice(0, BALLOON_COUNT).map((c, i) => (
           <Balloon
             key={i}
@@ -283,7 +287,11 @@ const BalloonBoard = memo(function BalloonBoard({
         ))}
       </View>
 
-      <View style={[styles.wordRow, { gap: Math.max(3, Math.floor(tile * 0.12)) }]}>
+      <View
+        ref={registry.tag('word')}
+        collapsable={false}
+        style={[styles.wordRow, { gap: Math.max(3, Math.floor(tile * 0.12)) }]}
+      >
         {round.word.split('').map((ch, i) => (
           <LetterTile
             key={`${round.word}-${i}`}
@@ -345,6 +353,7 @@ const Keyboard = memo(function Keyboard({
   compact,
   skin,
   onGuess,
+  registry,
 }: {
   word: string;
   guessed: string[];
@@ -352,6 +361,7 @@ const Keyboard = memo(function Keyboard({
   compact: boolean;
   skin: ArcadeSkin;
   onGuess: (l: string) => void;
+  registry: ViewRegistry;
 }) {
   const rows = compact ? ALPHA6 : QWERTY;
   const cols = compact ? 6 : 10;
@@ -362,7 +372,12 @@ const Keyboard = memo(function Keyboard({
         return (
           <View key={row} style={styles.keyRow}>
             {row.split('').map((l) => (
-              <View key={l} style={compact ? styles.keyCellFixed : styles.keyCell}>
+              <View
+                key={l}
+                ref={registry.tag(`key:${l}`)}
+                collapsable={false}
+                style={compact ? styles.keyCellFixed : styles.keyCell}
+              >
                 <Key
                   letter={l}
                   state={!guessed.includes(l) ? 'idle' : word.includes(l) ? 'hit' : 'miss'}
@@ -400,7 +415,10 @@ export default function WordBalloonsScreen() {
   const [best, setBest] = useState(0);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const registry = useViewRegistry();
+  const latestRound = useLatest(round);
 
   const startRound = (len: WordLength) => {
     const nextRecent = [round.word, ...recent].slice(0, 12);
@@ -461,9 +479,77 @@ export default function WordBalloonsScreen() {
 
   const category = language === 'ar' ? round.themeAr : round.themeEn;
 
+  // "Watch a demo": a fixed word, one right guess, one wrong, one right.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = wordBalloonsDemoDeal();
+    const plan = planWordBalloonsDemo(deal);
+    if (plan.length === 0) return null;
+    const saved = { round, guessed, result, streak };
+
+    let rightSoFar = 0;
+    const moveSteps = plan.map((g) => {
+      const l = g.letter;
+      const firstHit = g.hit && rightSoFar++ === 0;
+      return {
+        titleEn: g.hit ? (firstHit ? 'Guess a letter' : 'Another hit') : 'A wrong guess',
+        titleAr: g.hit ? (firstHit ? 'خمّن حرفاً' : 'إصابة أخرى') : 'تخمين خاطئ',
+        textEn: g.hit
+          ? firstHit
+            ? `Tap ${l}. It is in the word, so every ${l} shows up in place. Vowels make great first guesses.`
+            : `${l} fits too. Each right letter fills more of the word; reveal them all to win.`
+          : `${l} is not in the word, so one balloon pops. If all ${BALLOON_COUNT} pop, the round is lost.`,
+        textAr: g.hit
+          ? firstHit
+            ? `المس ${l}. الحرف موجود في الكلمة، فيظهر كل ${l} في مكانه. أحرف العلة تخمين أول ممتاز.`
+            : `${l} موجود أيضاً. كل حرف صحيح يكمل جزءاً من الكلمة، واكشفها كلها لتفوز.`
+          : `${l} ليس في الكلمة، فينفجر بالون واحد. وإذا انفجرت البالونات الـ${BALLOON_COUNT} كلها خسرت الجولة.`,
+        focus: () => registry.union([`key:${l}`, g.hit ? 'word' : 'balloons']),
+        run: () => {
+          if (latestRound.current !== deal) return;
+          onGuess(l);
+        },
+        afterMs: 1300,
+      };
+    });
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setRound(deal);
+        setGuessed([]);
+        setResult(null);
+      },
+      teardown: () => {
+        setRound(saved.round);
+        setGuessed(saved.guessed);
+        setResult(saved.result);
+        setStreak(saved.streak);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: `Guess the hidden word letter by letter before the balloons run out. The category, ${deal.themeEn}, is your clue.`,
+          textAr: `خمّن الكلمة المخفية حرفاً بعد حرف قبل أن تنفد البالونات. الفئة (${deal.themeAr}) هي دليلك.`,
+          focus: () => registry.rect('board'),
+          readMs: 4000,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Start with vowels and common letters like E, A, R, S and T, and keep the category in mind.',
+          textAr: 'ابدأ بأحرف العلة والأحرف الشائعة مثل E وA وR وS وT، وتذكّر الفئة دائماً.',
+        },
+      ],
+    };
+  }, [guessed, latestRound, onGuess, registry, result, round, streak]);
+
   return (
     <ArcadeShell
       game="word_balloons"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -489,6 +575,7 @@ export default function WordBalloonsScreen() {
             compact={landscape}
             skin={skin}
             onGuess={onGuess}
+            registry={registry}
           />
           <View style={styles.buttonRow}>
             {(
@@ -526,6 +613,7 @@ export default function WordBalloonsScreen() {
           skin={skin}
           category={category}
           categoryLabel={L('Category', 'الفئة')}
+          registry={registry}
         />
       )}
     </ArcadeShell>

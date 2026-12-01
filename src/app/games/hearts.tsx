@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -19,8 +19,9 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { useAds } from '../../context/AdContext';
 import { GameHeader } from '../../components/GameHeader';
-import { CardData, PlayingCard } from '../../components/PlayingCard';
-import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
+import { CardData, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
+import { DragArena, DropZone, useCardDrag, ViewHandle, ViewRef } from '../../components/CardDrag';
+import { DemoScript, DemoStep, useGameDemo, useViewRegistry } from '../../components/GameDemo';
 import { SlideCard } from '../../games/spades/SlideCard';
 import { VictoryModal } from '../../components/VictoryModal';
 import { NeedHintsModal } from '../../components/NeedHintsModal';
@@ -38,6 +39,14 @@ import {
   resolveCompletedTrick,
   startNewHeartsRound,
 } from '../../games/hearts/engine';
+import {
+  cardName,
+  demoAiCard,
+  demoPass,
+  heartsDemoDeal,
+  isLegalDemoCard,
+  planHeartsDemo,
+} from '../../games/hearts/demo';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
 
 /** The player wins only with the single lowest total; a shared lowest score is not a win. */
@@ -55,11 +64,31 @@ function heartsMatchCoins(won: boolean, targetScore: 50 | 100): number {
 /** Space above the hand so a selected (to pass) card can lift. */
 const HAND_PAD_TOP = 10;
 
+/** Seat names for demo captions in both languages (same as botWest/botNorth/botEast). */
+const SEAT_NAMES: [string, string][] = [
+  ['You', 'أنت'],
+  ['Omar', 'عمر'],
+  ['Layla', 'ليلى'],
+  ['Sam', 'سامي'],
+];
+
 /**
  * A card on the trick. Played by tap it pops in; dropped by a drag it is
  * already in place, so it only eases from the carried size to its own.
  */
-function TrickCard({ card, w, h, fromW }: { card: CardData; w: number; h: number; fromW?: number }) {
+function TrickCard({
+  card,
+  w,
+  h,
+  fromW,
+  register,
+}: {
+  card: CardData;
+  w: number;
+  h: number;
+  fromW?: number;
+  register?: (el: ViewHandle | null) => void;
+}) {
   const [startW] = useState(fromW);
   const [scale] = useState(() => new Animated.Value(startW ? startW / w : 1));
   useEffect(() => {
@@ -72,7 +101,7 @@ function TrickCard({ card, w, h, fromW }: { card: CardData; w: number; h: number
     }).start();
   }, [scale, startW]);
   return (
-    <Animated.View style={{ transform: [{ scale }] }}>
+    <Animated.View ref={register} style={{ transform: [{ scale }] }}>
       <PlayingCard card={card} width={w} height={h} animateEntrance={!startW} />
     </Animated.View>
   );
@@ -102,6 +131,12 @@ export default function HeartsScreen() {
   const [hintCardId, setHintCardId] = useState<string | null>(null);
   const [needHintsOpen, setNeedHintsOpen] = useState(false);
   const [dopamine, setDopamine] = useState<DopamineEvent | null>(null);
+  const [demoActive, setDemoActive] = useState(false);
+  const registry = useViewRegistry();
+  const latestGame = useRef(game);
+  useEffect(() => {
+    latestGame.current = game;
+  }, [game]);
 
   const startedRef = useRef(false);
   const matchRecordedRef = useRef(false);
@@ -122,7 +157,10 @@ export default function HeartsScreen() {
   useEffect(() => {
     if (game.phase === 'playing' && game.currentPlayer !== 0) {
       const id = setTimeout(() => {
-        const chosen = chooseSmartCard(game, game.currentPlayer, difficulty);
+        // During a demo the AI plays on a fixed random stream, so the scripted opening stays legal.
+        const chosen = demoActive
+          ? demoAiCard(game, difficulty)
+          : chooseSmartCard(game, game.currentPlayer, difficulty);
         setGame((prev) => playCard(prev, prev.currentPlayer, chosen.id));
       }, 450);
       return () => clearTimeout(id);
@@ -153,11 +191,11 @@ export default function HeartsScreen() {
         clearTimeout(id);
       };
     }
-  }, [difficulty, game, heartsSkin.accent, t, triggerHaptic]);
+  }, [demoActive, difficulty, game, heartsSkin.accent, t, triggerHaptic]);
 
-  // Record match completion once
+  // Record match completion once (never for a demo)
   useEffect(() => {
-    if (game.phase === 'match_end' && !matchRecordedRef.current) {
+    if (game.phase === 'match_end' && !matchRecordedRef.current && !demoActive) {
       matchRecordedRef.current = true;
       if (didUserWinMatch(game.totalScores)) {
         triggerHaptic('success');
@@ -174,6 +212,7 @@ export default function HeartsScreen() {
     }
   }, [
     addCoins,
+    demoActive,
     game.phase,
     game.totalScores,
     recordGameCompleted,
@@ -188,7 +227,7 @@ export default function HeartsScreen() {
     setSelectedPassIds([]);
     setHintCardId(null);
     matchRecordedRef.current = false;
-    recordGameStart('hearts');
+    if (!demoActive) recordGameStart('hearts');
   };
 
   const handleNextRound = () => {
@@ -205,11 +244,14 @@ export default function HeartsScreen() {
 
   const myTurn = game.phase === 'playing' && game.currentPlayer === 0;
 
-  const playMyCard = (cardId: string) => {
-    triggerHaptic('light');
-    setHintCardId(null);
-    setGame((prev) => playCard(prev, 0, cardId));
-  };
+  const playMyCard = useCallback(
+    (cardId: string) => {
+      triggerHaptic('light');
+      setHintCardId(null);
+      setGame((prev) => playCard(prev, 0, cardId));
+    },
+    [triggerHaptic]
+  );
 
   const handleCardPress = (cardId: string) => {
     if (game.phase === 'passing') {
@@ -254,6 +296,159 @@ export default function HeartsScreen() {
     setGame((prev) => executePass(prev, selectedPassIds, ['medium', difficulty, difficulty, difficulty]));
     setSelectedPassIds([]);
   };
+
+  // "Watch a demo": a fixed deal against the AI (at your difficulty, with a
+  // fixed random stream) where your pass and first cards play by themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = heartsDemoDeal();
+    const plan = planHeartsDemo(difficulty);
+    if (deal.phase !== 'passing' || plan.plays.length === 0) return null;
+    const saved = { game: latestGame.current, selectedPassIds, hintCardId };
+    const passCards = deal.hands[0].filter((c) => plan.pass.includes(c.id));
+    const passNames = passCards.map(cardName).join(' ');
+    const offset = deal.passDirection === 'left' ? 1 : deal.passDirection === 'right' ? 3 : 2;
+    const to = SEAT_NAMES[offset];
+    const from = SEAT_NAMES[(4 - offset) % 4];
+    const passing = () => latestGame.current.phase === 'passing';
+    const myTurn = () => latestGame.current.phase === 'playing' && latestGame.current.currentPlayer === 0;
+
+    const playSteps = plan.plays.map(({ before, cardId, lesson }): DemoStep => {
+      const card = before.hands[0].find((c) => c.id === cardId)!;
+      const name = cardName(card);
+      const led = before.trick[0]?.card.suit;
+      const ledSym = led ? SUIT_SYMBOLS[led] : '';
+      let text: { titleEn: string; titleAr: string; textEn: string; textAr: string };
+      if (lesson === 'open') {
+        text = {
+          titleEn: `Lead the ${name}`,
+          titleAr: `ابدأ بـ${name}`,
+          textEn: `Whoever holds the ${name} leads it to start the first trick.`,
+          textAr: `من يملك ${name} يبدأ بها الأكلة الأولى.`,
+        };
+      } else if (lesson === 'follow') {
+        const value = (c: CardData) => (c.rank === 1 ? 14 : c.rank);
+        const high = before.trick
+          .filter((tp) => tp.card.suit === led)
+          .map((tp) => tp.card)
+          .sort((a, b) => value(b) - value(a))[0];
+        const clean = before.trick.every(
+          (tp) => tp.card.suit !== 'hearts' && !(tp.card.suit === 'spades' && tp.card.rank === 12)
+        );
+        const why =
+          before.trick.length === 3 && clean
+            ? {
+                en: `You play last and there are no points here, so the ${name} can win it safely.`,
+                ar: `أنت آخر من يلعب ولا نقاط في الأكلة، فيمكن أن تربحها ${name} بأمان.`,
+              }
+            : high && value(card) < value(high)
+              ? {
+                  en: `The ${name} stays under the ${cardName(high)}, so someone else takes this trick.`,
+                  ar: `ورقة ${name} أقل من ${cardName(high)}، فيأخذ غيرك هذه الأكلة.`,
+                }
+              : { en: `The ${name} is your lowest ${ledSym}.`, ar: `ورقة ${name} هي أصغر ما لديك من ${ledSym}.` };
+        text = {
+          titleEn: 'Follow suit',
+          titleAr: 'اتبع النوع',
+          textEn: `${ledSym} was led, so you must play a ${ledSym}. ${why.en}`,
+          textAr: `بدأت الأكلة بـ${ledSym}، فعليك اللعب من النوع نفسه. ${why.ar}`,
+        };
+      } else if (lesson === 'dump' && card.suit === 'spades') {
+        text = {
+          titleEn: 'Dump the Q♠',
+          titleAr: 'تخلّص من Q♠',
+          textEn: `You have no ${ledSym}, so you may play anything. Give the Q♠ and its 13 points to someone else!`,
+          textAr: `ليس لديك ${ledSym}، فيمكنك لعب أي ورقة. أعطِ Q♠ ونقاطها الـ13 لغيرك!`,
+        };
+      } else if (lesson === 'dump') {
+        text = {
+          titleEn: 'Dump a heart',
+          titleAr: 'تخلّص من قلب',
+          textEn: `You have no ${ledSym}, so get rid of the ${name}. Its point goes to whoever wins this trick.`,
+          textAr: `ليس لديك ${ledSym}، فتخلّص من ${name}، وتذهب نقطتها لمن يربح الأكلة.`,
+        };
+      } else if (lesson === 'throw') {
+        text = {
+          titleEn: 'Throw off',
+          titleAr: 'تخلّص من ورقة',
+          textEn: `You have no ${ledSym}, so throw off the ${name}, a high card that could win points later.`,
+          textAr: `ليس لديك ${ledSym}، فتخلّص من ${name}، ورقة عالية قد تجلب لك نقاطاً لاحقاً.`,
+        };
+      } else {
+        text = {
+          titleEn: 'Lead low',
+          titleAr: 'ابدأ بورقة منخفضة',
+          textEn: `You won the last trick, so you lead. A low card like the ${name} is unlikely to win the next one.`,
+          textAr: `ربحت الأكلة السابقة فتبدأ أنت. ورقة منخفضة مثل ${name} لن تربح الأكلة التالية غالباً.`,
+        };
+      }
+      return {
+        ...text,
+        waitFor: myTurn,
+        focus: () => registry.union([cardId, 'hrt-myslot', ...before.trick.map((tp) => tp.card.id)]),
+        run: () => {
+          if (isLegalDemoCard(latestGame.current, cardId)) playMyCard(cardId);
+        },
+      };
+    });
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setGame(deal);
+        setSelectedPassIds([]);
+        setHintCardId(null);
+      },
+      teardown: () => {
+        setGame(saved.game);
+        setSelectedPassIds(saved.selectedPassIds);
+        setHintCardId(saved.hintCardId);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: `Each heart is 1 point and the Q♠ is 13. Avoid taking them: when someone reaches ${deal.targetScore}, the lowest score wins.`,
+          textAr: `كل ورقة قلوب بنقطة، وQ♠ بـ13 نقطة. تجنّب أخذها: حين يبلغ أحدهم ${deal.targetScore} يفوز صاحب أقل النقاط.`,
+          focus: () => registry.union(deal.hands[0].map((c) => c.id)),
+          readMs: 4200,
+        },
+        {
+          titleEn: 'Pass 3 cards',
+          titleAr: 'مرّر 3 أوراق',
+          textEn: `First, pick 3 cards to give away. Choose your most dangerous ones, like high spades and hearts: ${passNames}.`,
+          textAr: `أولاً، اختر 3 أوراق تعطيها لغيرك. اختر أخطرها، مثل البستوني والقلوب العالية: ${passNames}.`,
+          focus: () => registry.union(plan.pass),
+          run: () => {
+            if (passing()) setSelectedPassIds(plan.pass);
+          },
+          afterMs: 900,
+        },
+        {
+          titleEn: 'Send them',
+          titleAr: 'أرسلها',
+          textEn: `This round you pass to ${to[0]}, and ${from[0]} passes 3 cards to you.`,
+          textAr: `في هذه الجولة تمرّر إلى ${to[1]}، ويمرّر لك ${from[1]} ثلاث أوراق.`,
+          focus: () => registry.rect('hrt-pass'),
+          run: () => {
+            if (!passing()) return;
+            // As the Pass button does, with the AI passing on the demo's fixed random stream.
+            triggerHaptic('medium');
+            setGame((prev) => demoPass(prev, plan.pass, difficulty));
+            setSelectedPassIds([]);
+          },
+        },
+        ...playSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Shed high spades and hearts early and keep low cards to duck under others. Taking all 26 points shoots the moon!',
+          textAr: 'تخلّص من البستوني والقلوب العالية مبكراً، واحتفظ بالأوراق الصغيرة لتمرّ تحت غيرها. وأخذ النقاط الـ26 كلها يعني ضربة القمر!',
+        },
+      ],
+    };
+  }, [difficulty, hintCardId, playMyCard, registry, selectedPassIds, triggerHaptic]);
+  const demo = useGameDemo(buildDemo, heartsSkin.accent);
 
   const handleHint = () => {
     if (game.phase !== 'playing' || game.currentPlayer !== 0) return;
@@ -320,6 +515,7 @@ export default function HeartsScreen() {
       w={trickCardW}
       h={trickCardH}
       fromW={drag.landedIds.has(c.id) ? handCardW : undefined}
+      register={registry.tag(c.id)}
     />
   );
 
@@ -335,6 +531,7 @@ export default function HeartsScreen() {
         accentColor={heartsSkin.accent}
         darkText={isDarkSkin}
         onNewGame={() => startNewMatch(targetScore)}
+        onDemo={demo.running ? undefined : demo.start}
       />
 
       {/* Target Mode & Status Strip */}
@@ -450,6 +647,8 @@ export default function HeartsScreen() {
                   return (
                     <View
                       key={seat}
+                      ref={seat === 0 ? registry.tag('hrt-myslot') : undefined}
+                      collapsable={false}
                       onLayout={seat === 0 ? onMySlotLayout : undefined}
                       style={{
                         width: trickCardW + 4,
@@ -477,7 +676,12 @@ export default function HeartsScreen() {
                     </View>
                   </View>
 
-                  <View style={styles.trickSouthSlot} onLayout={onMySlotLayout}>
+                  <View
+                    ref={registry.tag('hrt-myslot')}
+                    collapsable={false}
+                    style={styles.trickSouthSlot}
+                    onLayout={onMySlotLayout}
+                  >
                     {trickBySeat(0) && renderTrickCard(trickBySeat(0)!)}
                   </View>
                 </>
@@ -534,6 +738,7 @@ export default function HeartsScreen() {
             {game.phase === 'passing' ? (
               <Pressable
                 disabled={selectedPassIds.length !== 3}
+                ref={registry.tag('hrt-pass')}
                 onPress={handleConfirmPass}
                 style={[
                   styles.passBtn,
@@ -587,6 +792,7 @@ export default function HeartsScreen() {
                     onPress={handleCardPress}
                     onPressIn={myTurn ? handleCardPressIn : undefined}
                     hidden={drag.draggingIds.has(card.id)}
+                    register={registry.tag(card.id)}
                   />
                 );
               })}
@@ -596,7 +802,7 @@ export default function HeartsScreen() {
 
       {/* Round End Summary Modal */}
       <Modal
-        visible={game.phase === 'round_end'}
+        visible={game.phase === 'round_end' && !demo.running}
         transparent
         animationType="fade"
         statusBarTranslucent
@@ -641,7 +847,7 @@ export default function HeartsScreen() {
       />
 
       <VictoryModal
-        visible={game.phase === 'match_end'}
+        visible={game.phase === 'match_end' && !demo.running}
         title={userWonMatch ? t('winTitle') : t('matchOver')}
         subtitle={userWonMatch ? t('youWonMatch') : t('aiWonMatch')}
         coinsEarned={heartsMatchCoins(userWonMatch, targetScore)}
@@ -653,6 +859,7 @@ export default function HeartsScreen() {
         onPlayAgain={handlePlayAgain}
         onBackToHub={handleBackToHub}
       />
+      {demo.overlay}
     </SafeAreaView>
   );
 }

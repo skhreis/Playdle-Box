@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -22,7 +22,9 @@ import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
+import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import { generateKillerSudoku, isSolved, KillerDifficulty, KillerPuzzle } from './engine';
+import { killerDemoDeal, planKillerDemo } from './demo';
 
 const withAlpha = (hex: string, alpha: number) =>
   /^#[0-9a-f]{6}$/i.test(hex)
@@ -51,6 +53,8 @@ interface CellProps {
   label: number | null;
   skin: ArcadeSkin;
   onPress: (i: number) => void;
+  /** Callback ref for demo spotlights. */
+  register: ReturnType<ViewRegistry['tag']>;
 }
 
 const Cell = memo(function Cell({
@@ -65,6 +69,7 @@ const Cell = memo(function Cell({
   label,
   skin,
   onPress,
+  register,
 }: CellProps) {
   const [pop] = useState(() => new Animated.Value(1));
   useEffect(() => {
@@ -85,6 +90,7 @@ const Cell = memo(function Cell({
 
   return (
     <Pressable
+      ref={register}
       onPress={() => onPress(index)}
       style={[styles.cell, { width: size, height: size, backgroundColor: bg }]}
     >
@@ -150,6 +156,7 @@ interface BoardProps {
   cell: number;
   skin: ArcadeSkin;
   onSelect: (i: number) => void;
+  registry: ViewRegistry;
 }
 
 const Board = memo(function Board({
@@ -160,6 +167,7 @@ const Board = memo(function Board({
   cell,
   skin,
   onSelect,
+  registry,
 }: BoardProps) {
   const total = cell * 9;
   const { cageOf, cages } = puzzle;
@@ -225,6 +233,8 @@ const Board = memo(function Board({
 
   return (
     <View
+      ref={registry.tag('board')}
+      collapsable={false}
       style={[
         styles.board,
         {
@@ -257,6 +267,7 @@ const Board = memo(function Board({
             label={labels[i]}
             skin={skin}
             onPress={onSelect}
+            register={registry.tag(`k${i}`)}
           />
         ))}
       </View>
@@ -321,7 +332,16 @@ export default function KillerSudokuScreen() {
   const [notesMode, setNotesMode] = useState(false);
   const [entries, setEntries] = useState(0);
   const [burst, setBurst] = useState<Burst | null>(null);
-  const seconds = useGameTimer(result === null && puzzle !== null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && puzzle !== null && !demoActive, roundKey);
+  const registry = useViewRegistry();
+
+  // Latest state for the demo (built and run from callbacks, after renders).
+  const latest = useRef({ puzzle, board, notes, selected, notesMode, entries, result });
+  const enterRef = useRef<(i: number, digit: number) => void>(() => {});
+  useEffect(() => {
+    latest.current = { puzzle, board, notes, selected, notesMode, entries, result };
+  });
 
   // Build the puzzle just after the frame paints so the loader shows first.
   useEffect(() => {
@@ -351,9 +371,8 @@ export default function KillerSudokuScreen() {
 
   const onSelect = useCallback((i: number) => setSelected(i), []);
 
-  const enter = (digit: number) => {
-    if (!puzzle || result || selected === null || puzzle.givens[selected]) return;
-    const i = selected;
+  const enterAt = (i: number, digit: number) => {
+    if (!puzzle || result || puzzle.givens[i]) return;
     if (notesMode && digit) {
       if (board[i]) return;
       const next = notes.slice();
@@ -416,6 +435,132 @@ export default function KillerSudokuScreen() {
     }
   };
 
+  const enter = (digit: number) => {
+    if (selected !== null) enterAt(selected, digit);
+  };
+
+  useEffect(() => {
+    enterRef.current = enterAt;
+  });
+
+  // "Watch a demo": a fixed easy puzzle whose first certain cells fill themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const saved = latest.current;
+    if (!saved.puzzle) return null;
+    const deal = killerDemoDeal();
+    const plan = planKillerDemo(deal);
+    if (plan.length === 0) return null;
+    const cellsOf = (k: number) => deal.cages[k].cells.map((c) => `k${c}`);
+
+    const board = deal.givens.slice();
+    const moveSteps: DemoStep[] = plan.map((m) => {
+      const cage = deal.cages[m.cage];
+      const v = m.value;
+      const sum = cage.sum;
+      let step: DemoStep;
+      if (m.reason === 'cage1') {
+        step = {
+          titleEn: 'One-cell cage',
+          titleAr: 'قفص بخانة واحدة',
+          textEn: `This cage has a single cell and its sum is ${sum}, so the cell must be ${v}. Free digit!`,
+          textAr: `هذا القفص فيه خانة واحدة ومجموعه ${sum}، إذن الخانة هي ${v}. رقم مجاني!`,
+          focus: () => registry.rect(`k${m.cell}`),
+        };
+      } else if (m.reason === 'combo') {
+        const len = cage.cells.length;
+        const combo = (m.combo ?? []).join(' + ');
+        const ex = m.excluded ?? [];
+        const countEn = ['', 'One', 'Two', 'Three', 'Four', 'Five'][len];
+        step = {
+          titleEn: 'Only one combo',
+          titleAr: 'تركيبة وحيدة',
+          textEn: `${countEn} different digits adding up to ${sum} can only be ${combo}. This cell's row, column or box already has ${ex.join(' and ')}, so it's ${v}.`,
+          textAr:
+            (len === 2
+              ? `رقمان مختلفان مجموعهما ${sum} لا يكونان إلا ${combo}. `
+              : `${len} أرقام مختلفة مجموعها ${sum} لا تكون إلا ${combo}. `) +
+            `صف هذه الخانة أو عمودها أو مربعها فيه ${ex.join(' و')} بالفعل، إذن هي ${v}.`,
+          focus: () => registry.union(cellsOf(m.cage)),
+        };
+      } else if (m.reason === 'rest') {
+        const have = cage.cells.filter((c) => c !== m.cell).map((c) => board[c]);
+        const math = `${sum} − ${have.join(' − ')} = ${v}`;
+        step = {
+          titleEn: 'Finish the cage',
+          titleAr: 'أكمل القفص',
+          textEn: `This cage adds up to ${sum} and already has ${have.join(' and ')}. ${math}, so the last cell is ${v}.`,
+          textAr: `مجموع هذا القفص ${sum} وفيه ${have.join(' و')} بالفعل. ${math}، إذن الخانة الأخيرة هي ${v}.`,
+          focus: () => registry.union(cellsOf(m.cage)),
+        };
+      } else {
+        step = {
+          titleEn: 'Only one fits',
+          titleAr: 'رقم واحد يناسب',
+          textEn: `This cell's row, column and box already hold every digit except ${v}, so it's ${v}.`,
+          textAr: `صف هذه الخانة وعمودها ومربعها تحتوي كل الأرقام عدا ${v}، إذن هي ${v}.`,
+          focus: () => registry.rect(`k${m.cell}`),
+        };
+      }
+      board[m.cell] = v;
+      return {
+        ...step,
+        run: () => {
+          const s = latest.current;
+          if (!s.puzzle || s.board[m.cell] !== 0 || s.puzzle.solution[m.cell] !== v) return;
+          setSelected(m.cell);
+          enterRef.current(m.cell, v);
+        },
+        afterMs: 1300,
+      };
+    });
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setPuzzle(deal);
+        setBoard(deal.givens.slice());
+        setNotes(new Array<number>(81).fill(0));
+        setSelected(null);
+        setNotesMode(false);
+        setResult(null);
+      },
+      teardown: () => {
+        setResult(saved.result);
+        setPuzzle(saved.puzzle);
+        setBoard(saved.board);
+        setNotes(saved.notes);
+        setSelected(saved.selected);
+        setNotesMode(saved.notesMode);
+        setEntries(saved.entries);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Place 1 to 9 once in every row, column and box. The digits in each dashed cage add up to its small number, with no repeats.',
+          textAr: 'ضع الأرقام من 1 إلى 9 مرة واحدة في كل صف وعمود ومربع. مجموع أرقام كل قفص منقّط يساوي رقمه الصغير، دون تكرار.',
+          focus: () => registry.rect('board'),
+          readMs: 4600,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Use notes',
+          titleAr: 'استخدم الملاحظات',
+          textEn: 'Unsure about a cell? Turn on Notes to pencil in the digits its cage allows, then cross them off as the grid fills.',
+          textAr: 'لست متأكداً من خانة؟ فعّل الملاحظات لتدوين الأرقام التي يسمح بها قفصها، ثم احذفها مع امتلاء الشبكة.',
+          focus: () => registry.rect('tools'),
+        },
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Start with very small or very large cage sums: they have few combinations. Every certain digit unlocks the cages next to it.',
+          textAr: 'ابدأ بالأقفاص ذات المجاميع الصغيرة جداً أو الكبيرة جداً، فتركيباتها قليلة. كل رقم مؤكد يفتح الأقفاص المجاورة له.',
+        },
+      ],
+    };
+  }, [registry]);
+
   const counts = useMemo(() => {
     const c = new Array<number>(10).fill(0);
     for (const v of board) c[v]++;
@@ -440,7 +585,7 @@ export default function KillerSudokuScreen() {
           onPress={() => changeDifficulty('hard')}
         />
       </View>
-      <View style={styles.row}>
+      <View style={styles.row} ref={registry.tag('tools')} collapsable={false}>
         <ArcadeButton
           skin={skin}
           icon="pencil"
@@ -485,6 +630,7 @@ export default function KillerSudokuScreen() {
   return (
     <ArcadeShell
       game="killer_sudoku"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -517,6 +663,7 @@ export default function KillerSudokuScreen() {
                 cell={cell}
                 skin={skin}
                 onSelect={onSelect}
+                registry={registry}
               />
             ) : (
               <View style={styles.loading}>

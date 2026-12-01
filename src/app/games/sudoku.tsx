@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -17,6 +17,8 @@ import { useAds } from '../../context/AdContext';
 import { formatTime, GameHeader } from '../../components/GameHeader';
 import { VictoryModal } from '../../components/VictoryModal';
 import { DopamineBurst, DopamineEvent } from '../../components/DopamineBurst';
+import { DemoScript, DemoStep, useGameDemo, useViewRegistry } from '../../components/GameDemo';
+import { planSudokuDemo, sudokuDemoDeal, unitCells } from '../../games/sudoku/demo';
 import {
   generateSudoku,
   getRowColBox,
@@ -68,6 +70,141 @@ export default function SudokuScreen() {
   const [dopamine, setDopamine] = useState<DopamineEvent | null>(null);
 
   const startedRef = useRef(false);
+  const registry = useViewRegistry();
+
+  // Latest state for the demo (built and run from callbacks, after renders).
+  const latest = useRef({
+    difficulty,
+    puzzleData,
+    board,
+    notes,
+    history,
+    selected,
+    notesMode,
+    mistakes,
+    maxMistakes,
+    won,
+    lost,
+  });
+  const enterRef = useRef<(idx: number, num: number) => void>(() => {});
+  useEffect(() => {
+    latest.current = {
+      difficulty,
+      puzzleData,
+      board,
+      notes,
+      history,
+      selected,
+      notesMode,
+      mistakes,
+      maxMistakes,
+      won,
+      lost,
+    };
+  });
+
+  // "Watch a demo": a fixed easy puzzle whose first certain cells fill themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = sudokuDemoDeal();
+    const plan = planSudokuDemo(deal);
+    if (plan.length === 0) return null;
+    const saved = latest.current;
+    const unitAr = { row: 'الصف', col: 'العمود', box: 'المربع' };
+
+    const moveSteps: DemoStep[] = plan.map((m) => {
+      const r = Math.floor(m.cell / 9) + 1;
+      const c = (m.cell % 9) + 1;
+      const v = m.value;
+      const step: DemoStep =
+        m.reason === 'last'
+          ? {
+              titleEn: 'Last empty cell',
+              titleAr: 'آخر خانة فارغة',
+              textEn:
+                m.unit === 'box'
+                  ? `This box has one empty cell left, and the only digit it is missing is ${v}. So ${v} goes here.`
+                  : `${m.unit === 'row' ? 'Row' : 'Column'} ${m.unit === 'row' ? r : c} has one empty cell left, and the only digit it is missing is ${v}. So ${v} goes here.`,
+              textAr:
+                m.unit === 'box'
+                  ? `بقيت في هذا المربع خانة فارغة واحدة، والرقم الوحيد الناقص فيه هو ${v}. إذن مكانه هنا.`
+                  : `بقيت في ${unitAr[m.unit ?? 'row']} ${m.unit === 'row' ? r : c} خانة فارغة واحدة، والرقم الوحيد الناقص فيه هو ${v}. إذن مكانه هنا.`,
+              focus: () => registry.union(unitCells(m.unit ?? 'row', m.cell).map((i) => `c${i}`)),
+            }
+          : {
+              titleEn: 'Only one fits',
+              titleAr: 'رقم واحد يناسب',
+              textEn: `Row ${r}, column ${c} and this box already hold every digit except ${v}. Nothing else can go here, so it's ${v}.`,
+              textAr: `الصف ${r} والعمود ${c} وهذا المربع تحتوي كل الأرقام عدا ${v}. لا شيء غيره يصلح هنا، إذن هو ${v}.`,
+              focus: () => registry.rect(`c${m.cell}`),
+            };
+      return {
+        ...step,
+        run: () => {
+          const s = latest.current;
+          if (s.board[m.cell] !== 0 || s.puzzleData.solution[m.cell] !== v) return;
+          setSelected(m.cell);
+          enterRef.current(m.cell, v);
+        },
+        afterMs: 1300,
+      };
+    });
+
+    return {
+      setup: () => {
+        setDifficulty('easy');
+        setPuzzleData(deal);
+        setBoard([...deal.puzzle]);
+        setNotes(Array.from({ length: 81 }, () => []));
+        setHistory([]);
+        setSelected(null);
+        setNotesMode(false);
+        setMistakes(0);
+        setMaxMistakes(3);
+        setWon(false);
+        setLost(false);
+      },
+      teardown: () => {
+        setDifficulty(saved.difficulty);
+        setPuzzleData(saved.puzzleData);
+        setBoard(saved.board);
+        setNotes(saved.notes);
+        setHistory(saved.history);
+        setSelected(saved.selected);
+        setNotesMode(saved.notesMode);
+        setMistakes(saved.mistakes);
+        setMaxMistakes(saved.maxMistakes);
+        setWon(saved.won);
+        setLost(saved.lost);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Fill every row, column and 3×3 box with 1 to 9, each digit once. Three wrong digits end the puzzle, so only enter what is certain.',
+          textAr: 'املأ كل صف وعمود ومربع 3×3 بالأرقام من 1 إلى 9 دون تكرار. ثلاثة أخطاء تنهي اللغز، فلا تُدخل إلا رقماً متأكداً منه.',
+          focus: () => registry.rect('grid'),
+          readMs: 4600,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Use notes',
+          titleAr: 'استخدم الملاحظات',
+          textEn: 'No sure cell? Turn on Notes to pencil in the digits each cell could be. When a cell has one note left, that is its answer.',
+          textAr: 'لا توجد خانة مؤكدة؟ فعّل الملاحظات لتدوين الأرقام المحتملة لكل خانة. حين تبقى ملاحظة واحدة في خانة، فهي جوابها.',
+          focus: () => registry.rect('tools'),
+        },
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Look for rows, columns and boxes that are almost full first. Each certain digit makes the next one easier. Good luck!',
+          textAr: 'ابدأ بالصفوف والأعمدة والمربعات شبه الممتلئة. كل رقم مؤكد يسهّل الرقم التالي. بالتوفيق!',
+        },
+      ],
+    };
+  }, [registry]);
+
+  const demo = useGameDemo(buildDemo, sudokuSkin.accent);
+  const demoRunning = demo.running;
 
   useEffect(() => {
     if (!startedRef.current) {
@@ -77,10 +214,10 @@ export default function SudokuScreen() {
   }, [recordGameStart]);
 
   useEffect(() => {
-    if (won || lost) return;
+    if (won || lost || demoRunning) return;
     const id = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(id);
-  }, [won, lost]);
+  }, [won, lost, demoRunning]);
 
   const startNew = (diff: SudokuDifficulty = difficulty) => {
     const next = generateSudoku(diff);
@@ -153,6 +290,8 @@ export default function SudokuScreen() {
     }
 
     if (!allSolved) return false;
+    // A demo never counts as a solve.
+    if (demoRunning) return true;
     setWon(true);
     triggerHaptic('success');
     recordGameWin('sudoku', {
@@ -168,9 +307,9 @@ export default function SudokuScreen() {
   const isLockedCell = (idx: number) =>
     puzzleData.puzzle[idx] !== 0 || board[idx] === puzzleData.solution[idx];
 
-  const handleNumberPress = (num: number) => {
-    if (selected === null || won || lost) return;
-    if (isLockedCell(selected)) return;
+  const enterValue = (idx: number, num: number) => {
+    if (won || lost) return;
+    if (isLockedCell(idx)) return;
 
     setHistory((h) => [
       ...h.slice(-20),
@@ -178,34 +317,34 @@ export default function SudokuScreen() {
     ]);
 
     if (notesMode) {
-      const cur = notes[selected];
+      const cur = notes[idx];
       const updated = cur.includes(num) ? cur.filter((x) => x !== num) : [...cur, num].sort();
-      const nextNotes = notes.map((n, idx) => (idx === selected ? updated : n));
+      const nextNotes = notes.map((n, j) => (j === idx ? updated : n));
       setNotes(nextNotes);
       triggerHaptic('light');
       return;
     }
 
     const nextBoard = [...board];
-    nextBoard[selected] = num;
+    nextBoard[idx] = num;
     setBoard(nextBoard);
 
-    const isCorrect = num === puzzleData.solution[selected];
+    const isCorrect = num === puzzleData.solution[idx];
     if (isCorrect) {
       // Auto-clear matching notes in same row/col/box
-      const { row, col, box } = getRowColBox(selected);
-      const nextNotes = notes.map((cellNotes, idx) => {
-        if (idx === selected) return [];
-        const peer = getRowColBox(idx);
+      const { row, col, box } = getRowColBox(idx);
+      const nextNotes = notes.map((cellNotes, j) => {
+        if (j === idx) return [];
+        const peer = getRowColBox(j);
         if (peer.row === row || peer.col === col || peer.box === box) {
           return cellNotes.filter((n) => n !== num);
         }
         return cellNotes;
       });
       setNotes(nextNotes);
-      incrementQuestProgress('sudoku_cells', 1);
+      if (!demoRunning) incrementQuestProgress('sudoku_cells', 1);
       triggerHaptic('light');
-      checkSolved(nextBoard, selected);
+      checkSolved(nextBoard, idx);
     } else {
       const nextMistakes = mistakes + 1;
       setMistakes(nextMistakes);
@@ -215,6 +354,16 @@ export default function SudokuScreen() {
       }
     }
   };
+
+
+  const handleNumberPress = (num: number) => {
+    if (selected === null) return;
+    enterValue(selected, num);
+  };
+
+  useEffect(() => {
+    enterRef.current = enterValue;
+  });
 
   const handleErase = () => {
     if (selected === null || won || lost) return;
@@ -276,6 +425,8 @@ export default function SudokuScreen() {
   const gridElement = (
     <View style={isLandscape ? styles.gridOuterLandscape : styles.gridOuter}>
       <View
+        ref={registry.tag('grid')}
+        collapsable={false}
         style={[
           styles.grid,
           {
@@ -306,6 +457,7 @@ export default function SudokuScreen() {
               return (
                 <Pressable
                   key={c}
+                  ref={registry.tag(`c${idx}`)}
                   onPress={() => {
                     setSelected(idx);
                     triggerHaptic('light');
@@ -402,7 +554,11 @@ export default function SudokuScreen() {
   );
 
   const toolsRow = (
-    <View style={[styles.toolsRow, isLandscape && { paddingHorizontal: 0, marginVertical: 6 }]}>
+    <View
+      ref={registry.tag('tools')}
+      collapsable={false}
+      style={[styles.toolsRow, isLandscape && { paddingHorizontal: 0, marginVertical: 6 }]}
+    >
       <Pressable
         onPress={handleUndo}
         disabled={history.length === 0}
@@ -483,7 +639,8 @@ export default function SudokuScreen() {
         accentColor={sudokuSkin.accent}
         darkText={isDarkSkin}
         showHints={false}
-        onNewGame={() => startNew(difficulty)}
+        onNewGame={demoRunning ? undefined : () => startNew(difficulty)}
+        onDemo={demoRunning ? undefined : demo.start}
       />
 
       {isLandscape ? (
@@ -508,7 +665,7 @@ export default function SudokuScreen() {
       )}
 
       {/* Out of Lives / Revive Modal */}
-      <Modal visible={lost} transparent animationType="fade" statusBarTranslucent>
+      <Modal visible={lost && !demoRunning} transparent animationType="fade" statusBarTranslucent>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.loseIcon}>
@@ -532,7 +689,7 @@ export default function SudokuScreen() {
       <DopamineBurst event={dopamine} />
 
       <VictoryModal
-        visible={won}
+        visible={won && !demoRunning}
         title={t('sudokuSolved')}
         coinsEarned={SUDOKU_REWARD_COINS[difficulty]}
         accentColors={sudokuSkin.gradient}
@@ -543,6 +700,8 @@ export default function SudokuScreen() {
         onPlayAgain={handlePlayAgain}
         onBackToHub={handleBackToHub}
       />
+
+      {demo.overlay}
     </SafeAreaView>
   );
 }

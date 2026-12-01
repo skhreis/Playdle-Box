@@ -9,6 +9,9 @@ import {
 } from '../../components/ArcadeShell';
 import { CardDrag, DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
+import { DemoScript, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
+import { rankLabel, SUIT_SYMBOLS } from '../../components/cards';
+import { planSpiderDemo, spiderDemoDeal } from './demo';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
@@ -101,6 +104,7 @@ interface BoardProps {
   onColumnPress: (col: number) => void;
   onStockPress: () => void;
   drag: CardDrag<Selection, number>;
+  registry: ViewRegistry;
 }
 
 const SpiderBoard = React.memo(function SpiderBoard({
@@ -118,6 +122,7 @@ const SpiderBoard = React.memo(function SpiderBoard({
   onColumnPress,
   onStockPress,
   drag,
+  registry,
 }: BoardProps) {
   const lay = useMemo(() => spiderLayout(width, height), [width, height]);
   const { m } = lay;
@@ -251,7 +256,7 @@ const SpiderBoard = React.memo(function SpiderBoard({
             },
           ]}
         >
-          <Pressable onPress={onStockPress} hitSlop={4}>
+          <Pressable onPress={onStockPress} hitSlop={4} ref={registry.tag('stock')}>
             <View style={{ width: m.width + (Math.min(piles, 5) - 1) * 3, height: m.height }}>
               {Array.from({ length: Math.min(piles, 5) }, (_, k) => (
                 <View key={k} style={[styles.abs, { left: k * 3, top: 0 }]}>
@@ -299,6 +304,7 @@ const SpiderBoard = React.memo(function SpiderBoard({
           skin={skin}
           onPress={onCardPress}
           onPressIn={onCardPressIn}
+          register={registry.tag(s.card.id)}
           hidden={drag.draggingIds.has(s.card.id)}
           snap={drag.landedIds.has(s.card.id)}
         />
@@ -337,7 +343,9 @@ export default function SpiderScreen() {
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const registry = useViewRegistry();
   const secondsRef = useRef(0);
   useEffect(() => {
     secondsRef.current = seconds;
@@ -349,6 +357,10 @@ export default function SpiderScreen() {
   const [lastMoved, setLastMoved] = useState<string[]>([]);
   const [shakeIds, setShakeIds] = useState<string[]>([]);
   const [shake] = useState(() => new Animated.Value(0));
+  const latestGame = useRef(game);
+  useEffect(() => {
+    latestGame.current = game;
+  }, [game]);
 
   const newGame = useCallback((s: SuitCount) => {
     setGame(createSpiderGame(s));
@@ -517,9 +529,91 @@ export default function SpiderScreen() {
     { value: 4, label: L('4 suits', '4 أنواع') },
   ];
 
+  // "Watch a demo": a fixed deal whose first moves play by themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = spiderDemoDeal();
+    const plan = planSpiderDemo(deal);
+    if (plan.length === 0) return null;
+    const saved = { game: latestGame.current, selection, lastMoved };
+    const name = (c: { rank: Parameters<typeof rankLabel>[0]; suit: keyof typeof SUIT_SYMBOLS }) =>
+      `${rankLabel(c.rank)}${SUIT_SYMBOLS[c.suit]}`;
+
+    let s = deal;
+    const moveSteps = plan.map((m, i) => {
+      const src = s.columns[m.from];
+      const moving = src.slice(m.index);
+      const dst = s.columns[m.to];
+      const onto = dst[dst.length - 1];
+      const reveals = m.index > 0 && src[m.index - 1].faceUp === false;
+      const what = name(moving[0]);
+      const where = onto ? name(onto) : '';
+      s = applyMove(s, m.from, m.index, m.to);
+      return {
+        titleEn: i === 0 ? 'Drag a card' : `Move the ${what}`,
+        titleAr: i === 0 ? 'اسحب ورقة' : `انقل ${what}`,
+        textEn:
+          `Put the ${what} on the ${where}, one rank higher.` +
+          (moving.length > 1 ? ' A same-suit run moves as one.' : '') +
+          (reveals ? ' This turns over a hidden card.' : ''),
+        textAr:
+          `ضع ${what} على ${where}، الأعلى منها برتبة واحدة.` +
+          (moving.length > 1 ? ' المجموعة من نوع واحد تنتقل معاً.' : '') +
+          (reveals ? ' وهكذا تنكشف ورقة مخفية.' : ''),
+        focus: () => registry.union([...moving.map((c) => c.id), ...(onto ? [onto.id] : [])]),
+        run: () => {
+          const g = latestGame.current;
+          if (!canMove(g, m.from, m.index, m.to)) return;
+          triggerHaptic('light');
+          commit(applyMove(g, m.from, m.index, m.to), g.columns[m.from].slice(m.index).map((c) => c.id));
+        },
+      };
+    });
+
+    const tops = deal.columns.map((c) => c[c.length - 1].id);
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setGame(deal);
+        setSelection(null);
+        setLastMoved([]);
+      },
+      teardown: () => {
+        setGame(saved.game);
+        setSelection(saved.selection);
+        setLastMoved(saved.lastMoved);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Build runs from King down to Ace in one suit. Each full run leaves the table; clear all 8 to win.',
+          textAr: 'رتّب مجموعات من الملك نزولاً إلى الآس من نوع واحد. كل مجموعة كاملة تُزال، وأزل الثماني لتفوز.',
+          focus: () => registry.union(tops),
+          readMs: 4200,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Out of moves?',
+          titleAr: 'نفدت الحركات؟',
+          textEn: 'Tap Deal or the stock to add one card to every column. Fill empty columns first.',
+          textAr: 'اضغط وزّع أو الكومة لإضافة ورقة إلى كل عمود. املأ الأعمدة الفارغة أولاً.',
+          focus: () => registry.rect('stock'),
+        },
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Keep runs in one suit when you can, and uncover hidden cards early. Good luck!',
+          textAr: 'حافظ على المجموعات من نوع واحد قدر الإمكان، واكشف الأوراق المخفية مبكراً. بالتوفيق!',
+        },
+      ],
+    };
+  }, [commit, lastMoved, registry, selection, triggerHaptic]);
+
   return (
     <ArcadeShell
       game="spider"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={() => newGame(suits)}
       result={result}
@@ -584,6 +678,7 @@ export default function SpiderScreen() {
           onColumnPress={onColumnPress}
           onStockPress={onStockPress}
           drag={drag}
+          registry={registry}
         />
       )}
     </ArcadeShell>

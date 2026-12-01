@@ -4,6 +4,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
 import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
+import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
+import type { ViewHandle } from '../../components/CardDrag';
+import { rankLabel, SUIT_SYMBOLS } from '../../components/cards';
 import { CardData, PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
@@ -26,8 +29,19 @@ import {
   TriPeaksDifficulty,
   TriPeaksState,
 } from './engine';
+import { applyTriPeaksDemoMove, planTriPeaksDemo, triPeaksDemoDeal } from './demo';
 
 type Text2 = (en: string, ar: string) => string;
+
+/** What the board lets the demo do through its normal move path. */
+interface BoardApi {
+  play: (index: number) => void;
+  draw: () => void;
+}
+
+const cardName = (c: CardData) => `${rankLabel(c.rank)}${SUIT_SYMBOLS[c.suit]}`;
+/** True when `card` is one rank above `top` (King to Ace wraps). */
+const isOneUp = (card: CardData, top: CardData) => (card.rank - top.rank + 13) % 13 === 1;
 
 export default function TriPeaksScreen() {
   const skin = useArcadeSkin('tripeaks');
@@ -41,7 +55,20 @@ export default function TriPeaksScreen() {
   );
   const [game, setGame] = useState<TriPeaksState>(() => createTriPeaksGame('normal'));
   const [dealtFor, setDealtFor] = useState<TriPeaksDifficulty>('normal');
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  // Bumped when the demo swaps the deal in or out: the board remounts so each
+  // card's flip state starts from the new deal.
+  const [boardEpoch, setBoardEpoch] = useState(0);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const registry = useViewRegistry();
+  const latestGame = useRef(game);
+  useEffect(() => {
+    latestGame.current = game;
+  }, [game]);
+  const boardApi = useRef<BoardApi | null>(null);
+  const bindBoard = useCallback((api: BoardApi | null) => {
+    boardApi.current = api;
+  }, []);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
   useEffect(() => {
@@ -96,9 +123,106 @@ export default function TriPeaksScreen() {
     [L]
   );
 
+  // "Watch a demo": a fixed Easy deal whose first moves play by themselves.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const deal = triPeaksDemoDeal();
+    const plan = planTriPeaksDemo(deal);
+    if (plan.length === 0) return null;
+    const saved = { game: latestGame.current, result };
+
+    let s = deal;
+    let plays = 0;
+    let drawn = false;
+    const moveSteps: DemoStep[] = [];
+    for (const m of plan) {
+      const before = s;
+      const next = applyTriPeaksDemoMove(s, m);
+      if (!next) break;
+      s = next;
+      const perform = () => {
+        const api = boardApi.current;
+        if (!api || !applyTriPeaksDemoMove(latestGame.current, m)) return;
+        if (m.kind === 'play') api.play(m.index);
+        else api.draw();
+      };
+      const top = before.waste[before.waste.length - 1];
+      if (m.kind === 'draw') {
+        drawn = true;
+        moveSteps.push({
+          titleEn: 'Stuck? Draw',
+          titleAr: 'لا حركة؟ اسحب',
+          textEn: `Nothing fits the ${cardName(top)}. Tap the stock for a new open card. Drawing ends your streak, so play all you can first.`,
+          textAr: `لا ورقة تناسب ${cardName(top)}. اضغط الكومة لورقة مفتوحة جديدة. السحب يقطع السلسلة، فالعب كل ما تستطيع أولاً.`,
+          focus: () => registry.union(['stock', 'waste']),
+          run: perform,
+        });
+        continue;
+      }
+      const card = before.tableau[m.index]!;
+      const up = isOneUp(card, top);
+      const relEn = `The ${cardName(card)} is one ${up ? 'above' : 'below'} the open ${cardName(top)}`;
+      const relAr = `ورقة ${cardName(card)} ${up ? 'أعلى' : 'أقل'} برتبة واحدة من الورقة المفتوحة ${cardName(top)}`;
+      const n = plays++;
+      moveSteps.push({
+        titleEn: n === 0 ? (up ? 'One rank up' : 'One rank down') : drawn ? 'Play the new card' : 'Keep the streak',
+        titleAr: n === 0 ? (up ? 'أعلى برتبة' : 'أقل برتبة') : drawn ? 'العب على الورقة الجديدة' : 'واصل السلسلة',
+        textEn:
+          n === 0
+            ? `${relEn}, so it can go there. Tap it or drag it onto the open card.`
+            : drawn
+              ? `${relEn}. Face-down cards turn over once nothing covers them.`
+              : `${relEn} too. Cards played in a row build a streak worth more points.`,
+        textAr:
+          n === 0
+            ? `${relAr}، لذا يمكن لعبها عليها. اضغطها أو اسحبها إلى الورقة المفتوحة.`
+            : drawn
+              ? `${relAr}. تنقلب الأوراق المقلوبة حين لا يغطيها شيء.`
+              : `${relAr} أيضاً. الأوراق المتتالية تكوّن سلسلة تمنح نقاطاً أكثر.`,
+        focus: () => registry.union([card.id, 'waste']),
+        run: perform,
+      });
+    }
+
+    const ids = deal.tableau.filter((c): c is CardData => !!c).map((c) => c.id);
+    return {
+      setup: () => {
+        roundToken.current += 1;
+        setDemoActive(true);
+        setResult(null);
+        setGame(deal);
+        setBoardEpoch((e) => e + 1);
+      },
+      teardown: () => {
+        roundToken.current += 1;
+        setGame(saved.game);
+        setResult(saved.result);
+        setBoardEpoch((e) => e + 1);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Clear all 28 cards from the three peaks onto the open card. The round ends when the stock is empty and nothing fits.',
+          textAr: 'انقل أوراق القمم الثلاث الـ28 كلها إلى الورقة المفتوحة. تنتهي الجولة حين تنفد الكومة ولا تناسب أي ورقة.',
+          focus: () => registry.union(ids),
+          readMs: 4200,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Before drawing, look for the longest up-and-down chain. King and Ace connect both ways. Good luck!',
+          textAr: 'قبل السحب، ابحث عن أطول سلسلة صعوداً ونزولاً. الملك والآس متصلان. بالتوفيق!',
+        },
+      ],
+    };
+  }, [registry, result]);
+
   return (
     <ArcadeShell
       game="tripeaks"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={() => newGame(difficulty)}
       result={result}
@@ -137,7 +261,7 @@ export default function TriPeaksScreen() {
     >
       {({ width, height, celebrate }) => (
         <TriPeaksBoard
-          key={roundKey}
+          key={`${roundKey}:${boardEpoch}`}
           game={game}
           width={width}
           height={height}
@@ -146,6 +270,8 @@ export default function TriPeaksScreen() {
           onCommit={commit}
           celebrate={celebrate}
           L={L}
+          registry={registry}
+          onApi={bindBoard}
         />
       )}
     </ArcadeShell>
@@ -233,6 +359,7 @@ const TableauCard = React.memo(function TableauCard({
   hidden,
   onPress,
   onPressIn,
+  register,
 }: {
   card: CardData;
   index: number;
@@ -247,6 +374,8 @@ const TableauCard = React.memo(function TableauCard({
   hidden: boolean;
   onPress?: (index: number) => void;
   onPressIn?: (index: number, view: ViewRef) => void;
+  /** Callback ref on the card view (demo spotlights find cards with it). */
+  register?: (el: ViewHandle | null) => void;
 }) {
   const [shownUp, setShownUp] = useState(card.faceUp !== false);
   const [flip] = useState(() => new Animated.Value(1));
@@ -287,6 +416,7 @@ const TableauCard = React.memo(function TableauCard({
 
   return (
     <Animated.View
+      ref={register}
       style={[
         styles.abs,
         {
@@ -324,6 +454,9 @@ interface BoardProps {
   onCommit: (next: TriPeaksState) => void;
   celebrate: (label: string, color?: string) => void;
   L: Text2;
+  registry: ViewRegistry;
+  /** Hands the demo the board's move actions (refreshed after every render). */
+  onApi: (api: BoardApi | null) => void;
 }
 
 const TriPeaksBoard = React.memo(function TriPeaksBoard({
@@ -335,6 +468,8 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
   onCommit,
   celebrate,
   L,
+  registry,
+  onApi,
 }: BoardProps) {
   const { triggerHaptic } = usePlayer();
   const geo = useMemo(() => computeGeometry(width, height), [width, height]);
@@ -394,6 +529,12 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
     onCommit(draw(game));
   };
 
+  // The demo plays its moves through these, so they animate like a player's.
+  useEffect(() => {
+    onApi({ play: (i) => playCard(i, true), draw: tapStock });
+  });
+  useEffect(() => () => onApi(null), [onApi]);
+
   const flyingIds = new Set(flights.map((f) => f.card.id));
   let wasteCard: CardData | null = null;
   for (let i = game.waste.length - 1; i >= 0; i--) {
@@ -428,11 +569,13 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
             hidden={drag.draggingIds.has(card.id)}
             onPress={exposed && !disabled ? tapCard : undefined}
             onPressIn={exposed && !disabled ? armCard : undefined}
+            register={registry.tag(card.id)}
           />
         );
       })}
 
       <Pressable
+        ref={registry.tag('stock')}
         onPress={tapStock}
         disabled={disabled || stockEmpty}
         accessibilityRole="button"
@@ -461,7 +604,11 @@ const TriPeaksBoard = React.memo(function TriPeaksBoard({
         )}
       </Pressable>
 
-      <View style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2 }]}>
+      <View
+        ref={registry.tag('waste')}
+        collapsable={false}
+        style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2, width: cw, height: ch }]}
+      >
         {wasteCard && (
           <PlayingCard
             card={wasteCard}

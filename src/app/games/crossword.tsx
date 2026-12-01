@@ -26,6 +26,10 @@ import {
   PlacedWord,
 } from '../../games/crossword/generator';
 import { COLORS, RADIUS, SHADOWS } from '../../theme';
+import { DemoScript, useGameDemo, useViewRegistry } from '../../components/GameDemo';
+import type { ViewHandle } from '../../components/CardDrag';
+import { crosswordDemoDeal, planCrosswordDemo } from '../../games/crossword/demo';
+import { useLatest, useStableCallback } from '../../games/words/useLatest';
 
 const SIZES: CrosswordSize[] = ['mini', 'standard', 'big'];
 const KEYBOARD_ROWS = [
@@ -59,6 +63,7 @@ function AnimatedCrosswordCell({
   userChar,
   letterColor,
   onPress,
+  register,
 }: {
   cellSize: number;
   bgColor: string;
@@ -69,6 +74,7 @@ function AnimatedCrosswordCell({
   userChar: string;
   letterColor: string;
   onPress: () => void;
+  register: (el: ViewHandle | null) => void;
 }) {
   const [scale] = useState(() => new Animated.Value(1));
   const [flashOpacity] = useState(() => new Animated.Value(0));
@@ -111,7 +117,7 @@ function AnimatedCrosswordCell({
   }, [flashDelayMs, flashNonce, flashOpacity, scale]);
 
   return (
-    <Pressable onPress={onPress}>
+    <Pressable ref={register} onPress={onPress}>
       <Animated.View
         style={[
           styles.cell,
@@ -178,6 +184,9 @@ export default function CrosswordScreen() {
   const [flashMap, setFlashMap] = useState<Record<string, { delay: number; nonce: number }>>({});
   const solvedWordIdsRef = useRef<Set<string>>(new Set());
   const nonceRef = useRef(0);
+  const [demoActive, setDemoActive] = useState(false);
+  const registry = useViewRegistry();
+  const latestPuzzle = useLatest(puzzle);
 
   const startedRef = useRef(false);
 
@@ -189,10 +198,10 @@ export default function CrosswordScreen() {
   }, [recordGameStart]);
 
   useEffect(() => {
-    if (won) return;
+    if (won || demoActive) return;
     const id = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(id);
-  }, [won]);
+  }, [won, demoActive]);
 
   const startNew = (nextSize: CrosswordSize = size) => {
     const next = generateCrossword(nextSize);
@@ -273,6 +282,8 @@ export default function CrosswordScreen() {
         }
       }
     }
+    // A demo never wins, records stats or pays out.
+    if (demoActive) return false;
     setWon(true);
     triggerHaptic('success');
     const coins = size === 'big' ? 85 : size === 'standard' ? 60 : 45;
@@ -371,7 +382,7 @@ export default function CrosswordScreen() {
   };
 
   const handleRevealLetter = () => {
-    if (won) return;
+    if (won || demoActive) return;
     // Collect all unsolved cells across the crossword board
     const unsolvedCells: { r: number; c: number; letter: string }[] = [];
     for (let r = 0; r < puzzle.rows; r++) {
@@ -404,7 +415,7 @@ export default function CrosswordScreen() {
   };
 
   const handleRevealWord = () => {
-    if (won) return;
+    if (won || demoActive) return;
     // Collect all unsolved words across the crossword puzzle
     const unsolvedWords = puzzle.words.filter((w) =>
       getWordCells(w).some((cell, idx) => entries[`${cell.r},${cell.c}`] !== w.word[idx])
@@ -451,6 +462,129 @@ export default function CrosswordScreen() {
     router.back();
   };
 
+  // "Watch a demo": a fixed mini grid; pick a clue, type it, then a crossing word.
+  // Typing goes through the normal key handler (latest render via keyPress).
+  const keyPress = useStableCallback(handleKeyPress);
+  const buildDemo = (): DemoScript | null => {
+    const deal = crosswordDemoDeal();
+    const plan = planCrosswordDemo(deal);
+    if (plan.length < 2) return null;
+    const [first, second] = plan;
+    const saved = { puzzle, entries, checkedWrong, selectedCell, direction, won, flashMap };
+    let savedSolved = new Set<string>();
+    const TYPE_MS = 320;
+    const onDeal = () => latestPuzzle.current === deal;
+    const cellIds = (w: PlacedWord) => getWordCells(w).map((c) => `cell:${c.r},${c.c}`);
+    const select = (w: PlacedWord, cell: { r: number; c: number }) => {
+      triggerHaptic('light');
+      setSelectedCell(cell);
+      setDirection(w.direction);
+    };
+    const typeCells = (cells: { letter: string }[], delay: number) => {
+      cells.forEach((cell, i) => {
+        setTimeout(() => {
+          if (onDeal()) keyPress(cell.letter);
+        }, delay + i * TYPE_MS);
+      });
+    };
+    const shared = second.word.word
+      .split('')
+      .find((_, i) => {
+        const c = getWordCells(second.word)[i];
+        return !second.cells.some((x) => x.r === c.r && x.c === c.c);
+      });
+    const label = (w: PlacedWord) => `${w.number} ${w.direction === 'across' ? 'Across' : 'Down'}`;
+    const labelAr = (w: PlacedWord) => `${w.number} ${w.direction === 'across' ? 'أفقي' : 'عمودي'}`;
+
+    return {
+      setup: () => {
+        savedSolved = new Set(solvedWordIdsRef.current);
+        solvedWordIdsRef.current = new Set();
+        setDemoActive(true);
+        setPuzzle(deal);
+        setEntries({});
+        setCheckedWrong(new Set());
+        setSelectedCell({ r: deal.words[0].row, c: deal.words[0].col });
+        setDirection(deal.words[0].direction);
+        setWon(false);
+        setFlashMap({});
+      },
+      teardown: () => {
+        solvedWordIdsRef.current = savedSolved;
+        setPuzzle(saved.puzzle);
+        setEntries(saved.entries);
+        setCheckedWrong(saved.checkedWrong);
+        setSelectedCell(saved.selectedCell);
+        setDirection(saved.direction);
+        setWon(saved.won);
+        setFlashMap(saved.flashMap);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Fill every white square with English words that match the clues, across and down. Solve them all to win.',
+          textAr: 'املأ كل الخانات البيضاء بكلمات إنجليزية تطابق الأدلة، أفقياً وعمودياً. حلّها كلها لتفوز.',
+          focus: () => registry.rect('grid'),
+          readMs: 4000,
+        },
+        {
+          titleEn: 'Pick a clue',
+          titleAr: 'اختر دليلاً',
+          textEn: `Tap a square to pick its word. ${label(first.word)} asks: "${first.word.clue}".`,
+          textAr: `اضغط خانة لتختار كلمتها. الدليل ${labelAr(first.word)}: «${first.word.clue}».`,
+          focus: () => registry.union([...cellIds(first.word), 'clue']),
+          run: () => {
+            if (onDeal()) select(first.word, { r: first.word.row, c: first.word.col });
+          },
+          afterMs: 900,
+        },
+        {
+          titleEn: 'Type the answer',
+          titleAr: 'اكتب الإجابة',
+          textEn: `Type ${first.word.word} on the keyboard. The cursor moves along the word, and it flashes green when solved.`,
+          textAr: `اكتب ${first.word.word} بلوحة المفاتيح. ينتقل المؤشر عبر الكلمة، وتومض بالأخضر عند حلّها.`,
+          focus: () => registry.union(cellIds(first.word)),
+          run: () => {
+            if (!onDeal()) return;
+            select(first.word, { r: first.word.row, c: first.word.col });
+            typeCells(first.cells, 150);
+          },
+          afterMs: first.cells.length * TYPE_MS + 1300,
+        },
+        {
+          titleEn: 'Use crossing letters',
+          titleAr: 'استفد من التقاطعات',
+          textEn: `${label(second.word)}, "${second.word.clue}", crosses ${first.word.word}. Its ${shared ?? ''} is already there, so type the rest: ${second.word.word}.`,
+          textAr: `الدليل ${labelAr(second.word)} «${second.word.clue}» يتقاطع مع ${first.word.word}. الحرف ${shared ?? ''} موجود مسبقاً، فاكتب الباقي: ${second.word.word}.`,
+          focus: () => registry.union(cellIds(second.word)),
+          run: () => {
+            if (!onDeal() || second.cells.length === 0) return;
+            select(second.word, { r: second.cells[0].r, c: second.cells[0].c });
+            typeCells(second.cells, 350);
+          },
+          afterMs: second.cells.length * TYPE_MS + 1500,
+          readMs: 4600,
+        },
+        {
+          titleEn: 'Check and hints',
+          titleAr: 'التحقق والتلميحات',
+          textEn: 'Check marks wrong letters in your word. Letter and Word each use one hint to reveal an answer.',
+          textAr: 'زر تحقق يحدد الأحرف الخاطئة في كلمتك. وزرا كشف حرف وكشف كلمة يستخدم كل منهما تلميحاً واحداً.',
+          focus: () => registry.rect('actions'),
+        },
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'Start with the clues you are sure of. Every answer gives you letters for the words that cross it.',
+          textAr: 'ابدأ بالأدلة التي تعرفها جيداً. كل إجابة تمنحك أحرفاً للكلمات التي تتقاطع معها.',
+        },
+      ],
+    };
+  };
+  const demo = useGameDemo(buildDemo, crosswordSkin.accent);
+
   const maxBoardW = isLandscape ? Math.min(Math.floor(width * 0.45), 380) : Math.min(width - 24, 380);
   const maxBoardH = isLandscape ? Math.max(180, height - 74) : Math.min(310, Math.max(180, height - 380));
   const cellSize = Math.max(
@@ -463,6 +597,8 @@ export default function CrosswordScreen() {
   const gridView = (
     <View style={[styles.gridWrap, isLandscape && { flex: 0, paddingVertical: 0 }]}>
       <View
+        ref={registry.tag('grid')}
+        collapsable={false}
         style={[
           styles.grid,
           {
@@ -529,6 +665,7 @@ export default function CrosswordScreen() {
                   userChar={userChar}
                   letterColor={letterColor}
                   onPress={() => handleCellPress(r, c)}
+                  register={registry.tag(`cell:${r},${c}`)}
                 />
               );
             })}
@@ -570,6 +707,8 @@ export default function CrosswordScreen() {
       {/* Clue Banner */}
       {activeWord && (
         <View
+          ref={registry.tag('clue')}
+          collapsable={false}
           style={[
             styles.clueBar,
             isLandscape && { marginHorizontal: 0, marginBottom: 6, paddingVertical: 6 },
@@ -601,6 +740,8 @@ export default function CrosswordScreen() {
 
       {/* Action Buttons */}
       <View
+        ref={registry.tag('actions')}
+        collapsable={false}
         style={[
           styles.actionsRow,
           isLandscape && { paddingHorizontal: 0, marginBottom: 6 },
@@ -662,7 +803,8 @@ export default function CrosswordScreen() {
         tutorialGame="crossword"
         accentColor={crosswordSkin.accent}
         darkText={isDarkSkin}
-        onNewGame={() => startNew(size)}
+        onNewGame={demo.running ? undefined : () => startNew(size)}
+        onDemo={demo.running ? undefined : demo.start}
       />
 
       {isLandscape ? (
@@ -717,7 +859,7 @@ export default function CrosswordScreen() {
       />
 
       <VictoryModal
-        visible={won}
+        visible={won && !demoActive}
         title={t('crosswordSolved')}
         coinsEarned={size === 'big' ? 85 : size === 'standard' ? 60 : 45}
         accentColors={crosswordSkin.gradient}
@@ -728,6 +870,8 @@ export default function CrosswordScreen() {
         onPlayAgain={handlePlayAgain}
         onBackToHub={handleBackToHub}
       />
+
+      {demo.overlay}
     </SafeAreaView>
   );
 }

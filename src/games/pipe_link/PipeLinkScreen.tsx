@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -33,6 +33,9 @@ import {
   PipeLevel,
   walk,
 } from './engine';
+import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
+import type { Rect as ScreenRect, ViewHandle } from '../../components/CardDrag';
+import { drawPipe, pipeDemoLevel, planPipeDemo } from './demo';
 
 const SIZES = [5, 6, 7] as const;
 
@@ -69,6 +72,26 @@ function isDarkColor(hex: string): boolean {
 }
 
 const emptyPaths = (level: PipeLevel): Paths => level.pairs.map(() => []);
+
+/** Window rectangle around some cells of the board tagged 'board'. */
+async function cellsRect(registry: ViewRegistry, cells: number[], n: number): Promise<ScreenRect | null> {
+  const b = await registry.rect('board');
+  if (!b) return null;
+  const s = b.width / n;
+  const rows = cells.map((i) => Math.floor(i / n));
+  const cols = cells.map((i) => i % n);
+  const r0 = Math.min(...rows);
+  const c0 = Math.min(...cols);
+  return {
+    x: b.x + c0 * s,
+    y: b.y + r0 * s,
+    width: (Math.max(...cols) - c0 + 1) * s,
+    height: (Math.max(...rows) - r0 + 1) * s,
+  };
+}
+
+/** Time per cell when the demo draws a pipe. */
+const DEMO_DRAW_MS = 85;
 
 /* ------------------------------ Drag controller ----------------------------- */
 
@@ -184,6 +207,7 @@ class PipeDrag {
 /* ---------------------------------- Board --------------------------------- */
 
 interface BoardProps {
+  register: (el: ViewHandle | null) => void;
   level: PipeLevel;
   paths: Paths;
   cell: number;
@@ -192,7 +216,7 @@ interface BoardProps {
   responder: PanResponderInstance;
 }
 
-const Board = memo(function Board({ level, paths, cell, palette, skin, responder }: BoardProps) {
+const Board = memo(function Board({ register, level, paths, cell, palette, skin, responder }: BoardProps) {
   const n = level.size;
   const total = cell * n;
   const [pulse] = useState(() => new Animated.Value(0));
@@ -220,6 +244,8 @@ const Board = memo(function Board({ level, paths, cell, palette, skin, responder
   return (
     <View
       {...responder.panHandlers}
+      ref={register}
+      collapsable={false}
       style={[
         styles.board,
         { width: total, height: total, backgroundColor: skin.surface, borderColor: skin.border },
@@ -347,7 +373,16 @@ export default function PipeLinkScreen() {
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const [burst, setBurst] = useState<Burst | null>(null);
   const [drag] = useState(() => new PipeDrag());
-  const seconds = useGameTimer(result === null, roundKey);
+  const [demoActive, setDemoActive] = useState(false);
+  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const registry = useViewRegistry();
+  const demoTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(
+    () => () => {
+      demoTimers.current.forEach(clearTimeout);
+    },
+    []
+  );
 
   const palette = isDarkColor(skin.surface) ? PALETTE_DARK : PALETTE_LIGHT;
 
@@ -401,6 +436,108 @@ export default function PipeLinkScreen() {
     [L, level, moves, seconds, triggerHaptic]
   );
 
+  // Latest state and commit handler for the demo, which acts long after render.
+  const latest = useRef({ level, paths, moves, result, onCommit });
+  useEffect(() => {
+    latest.current = { level, paths, moves, result, onCommit };
+  });
+
+  // "Watch a demo": a fixed 5x5 level; three pipes of its solution are drawn
+  // cell by cell through the same path rules as a finger drag.
+  const buildDemo = useCallback((): DemoScript | null => {
+    const demoLevel = pipeDemoLevel();
+    const plan = planPipeDemo(demoLevel);
+    if (plan.length === 0) return null;
+    const saved = { ...latest.current };
+    const n = demoLevel.size;
+    const clearDemoTimers = () => {
+      demoTimers.current.forEach(clearTimeout);
+      demoTimers.current = [];
+    };
+    const captions = [
+      {
+        titleEn: 'Draw a pipe',
+        titleAr: 'ارسم أنبوباً',
+        textEn: 'Press a dot and drag through the cells to the dot of the same colour. Short, obvious pairs are a good start.',
+        textAr: 'اضغط نقطة واسحب عبر الخانات إلى النقطة التي بلونها. الأزواج القصيرة الواضحة بداية جيدة.',
+      },
+      {
+        titleEn: 'Leave room',
+        titleAr: 'اترك مجالاً',
+        textEn: 'Pipes can bend as much as you like, but never cross. Route each one so the other pairs can still meet.',
+        textAr: 'يمكن للأنابيب أن تنعطف كما تشاء لكنها لا تتقاطع. وجّه كل أنبوب بحيث تبقى الأزواج الأخرى قادرة على الالتقاء.',
+      },
+      {
+        titleEn: 'Fill every cell',
+        titleAr: 'املأ كل الخانات',
+        textEn: 'Linking every pair is not enough: together the pipes must cover the whole grid. Let them wind through empty space.',
+        textAr: 'وصل كل الأزواج لا يكفي، فيجب أن تغطي الأنابيب الشبكة كلها. دعها تلتف عبر الخانات الفارغة.',
+      },
+    ];
+    // Board before each demo pipe, so a pipe skipped half-drawn (Next) is
+    // still complete when the following one starts.
+    const bases: Paths[] = [];
+    plan.reduce((p, m) => {
+      bases.push(p);
+      return drawPipe(demoLevel, p, m.color, m.cells);
+    }, emptyPaths(demoLevel));
+    const moveSteps: DemoStep[] = plan.map((m, i) => ({
+      ...captions[Math.min(i, captions.length - 1)],
+      focus: () => cellsRect(registry, m.cells, n),
+      afterMs: 900 + m.cells.length * DEMO_DRAW_MS,
+      run: () => {
+        if (latest.current.level !== demoLevel) return;
+        clearDemoTimers();
+        const before = bases[i];
+        for (let k = 2; k <= m.cells.length; k++) {
+          const next = drawPipe(demoLevel, before, m.color, m.cells.slice(0, k));
+          demoTimers.current.push(
+            setTimeout(() => {
+              if (k < m.cells.length) setPaths(next);
+              else latest.current.onCommit(next, m.color, before);
+            }, (k - 1) * DEMO_DRAW_MS)
+          );
+        }
+      },
+    }));
+
+    return {
+      setup: () => {
+        setDemoActive(true);
+        setLevel(demoLevel);
+        setPaths(emptyPaths(demoLevel));
+        setMoves(0);
+        setResult(null);
+      },
+      teardown: () => {
+        clearDemoTimers();
+        setLevel(saved.level);
+        setPaths(saved.paths);
+        setMoves(saved.moves);
+        setResult(saved.result);
+        setDemoActive(false);
+      },
+      steps: [
+        {
+          titleEn: 'The goal',
+          titleAr: 'الهدف',
+          textEn: 'Link each pair of matching dots with a pipe. Pipes never cross, and every cell must be filled to win.',
+          textAr: 'صِل كل نقطتين من اللون نفسه بأنبوب. الأنابيب لا تتقاطع، ويجب ملء كل خانات الشبكة لتفوز.',
+          focus: () => registry.rect('board'),
+          readMs: 3600,
+        },
+        ...moveSteps,
+        {
+          titleEn: 'Your turn',
+          titleAr: 'دورك الآن',
+          textEn: 'One pair is left. Drawing over a pipe cuts it, and pressing any point on a pipe redraws it from there.',
+          textAr: 'بقي زوج واحد. الرسم فوق أنبوب يقطعه، والضغط على أي نقطة من الأنبوب يعيد رسمه منها.',
+          focus: () => registry.rect('board'),
+        },
+      ],
+    };
+  }, [registry]);
+
   const filled = useMemo(() => {
     const seen = new Set<number>();
     for (const p of paths) for (const c of p) seen.add(c);
@@ -426,6 +563,7 @@ export default function PipeLinkScreen() {
   return (
     <ArcadeShell
       game="pipe_link"
+      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -458,6 +596,7 @@ export default function PipeLinkScreen() {
               onCommit={onCommit}
             />
             <Board
+              register={registry.tag('board')}
               level={level}
               paths={paths}
               cell={cell}
