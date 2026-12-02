@@ -33,8 +33,6 @@ interface SlideCardProps {
   hidden?: boolean;
   /** Just dropped here by a drag: jump to (x, y) instead of sliding. */
   snap?: boolean;
-  /** Callback ref on the card view (demo spotlights find cards with it). */
-  register?: (el: ViewHandle | null) => void;
 }
 
 const useNative = Platform.OS !== 'web';
@@ -62,7 +60,6 @@ export const SlideCard = React.memo(function SlideCard({
   onPressIn,
   hidden = false,
   snap = false,
-  register,
 }: SlideCardProps) {
   const [pos] = useState(
     () => new Animated.ValueXY(snap ? { x, y } : { x: fromX ?? x, y: fromY ?? y })
@@ -112,7 +109,6 @@ export const SlideCard = React.memo(function SlideCard({
 
   return (
     <Animated.View
-      ref={register}
       style={[
         styles.wrap,
         {

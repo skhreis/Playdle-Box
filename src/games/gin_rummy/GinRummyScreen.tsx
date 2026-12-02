@@ -17,7 +17,6 @@ import {
   ViewHandle,
   ViewRef,
 } from '../../components/CardDrag';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import { formatTime } from '../../components/GameHeader';
 import {
   CardData,
@@ -50,7 +49,6 @@ import {
   nextHand,
   sortCards,
 } from './engine';
-import { applyDemoMove, cardName, deadwoodOf, demoAiTurn, ginDemoDeal, planGinDemo } from './demo';
 import { SlideCard } from './SlideCard';
 
 type LFn = (en: string, ar: string) => string;
@@ -97,17 +95,11 @@ export default function GinRummyScreen() {
   const [dropFrom, setDropFrom] = useState<DropFrom | null>(null);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
-  const registry = useViewRegistry();
-  const latestGame = useRef(game);
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
-  useEffect(() => {
-    latestGame.current = game;
-  }, [game]);
 
   const newGame = () => {
     setGame(createGinMatch(100));
@@ -121,13 +113,12 @@ export default function GinRummyScreen() {
   // AI turn and end of match on timers
   useEffect(() => {
     if (result) return;
-    // During a demo the AI plays on a fixed random stream, so the scripted opening stays legal.
     if (game.current === 1 && game.phase === 'draw') {
-      const id = setTimeout(() => setGame(demoActive ? demoAiTurn(game, difficulty) : aiDraw(game, difficulty)), 750);
+      const id = setTimeout(() => setGame(aiDraw(game, difficulty)), 750);
       return () => clearTimeout(id);
     }
     if (game.current === 1 && game.phase === 'discard') {
-      const id = setTimeout(() => setGame(demoActive ? demoAiTurn(game, difficulty) : aiDiscard(game, difficulty)), 800);
+      const id = setTimeout(() => setGame(aiDiscard(game, difficulty)), 800);
       return () => clearTimeout(id);
     }
     if (game.phase === 'match_end') {
@@ -148,7 +139,7 @@ export default function GinRummyScreen() {
       }, 2200);
       return () => clearTimeout(id);
     }
-  }, [demoActive, difficulty, game, result, L]);
+  }, [difficulty, game, result, L]);
 
   const myDiscardTurn = game.phase === 'discard' && game.current === 0;
   const selectedId = myDiscardTurn ? selected : null;
@@ -266,116 +257,9 @@ export default function GinRummyScreen() {
     hard: L('Hard', 'صعب'),
   };
 
-  // "Watch a demo": a fixed deal against the AI (at your difficulty, with a
-  // fixed random stream) where your first two turns play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = ginDemoDeal();
-    const plan = planGinDemo(difficulty);
-    if (plan.length === 0) return null;
-    const saved = { game: latestGame.current, selected, manual, dropFrom, result };
-
-    const moveSteps = plan.map(({ before, move }): DemoStep => {
-      const waitFor = () => {
-        const g = latestGame.current;
-        return g.current === 0 && g.phase === before.phase;
-      };
-      const run = () => {
-        if (!applyDemoMove(latestGame.current, move)) return;
-        if (move.kind === 'draw') {
-          if (move.from === 'stock') onStock();
-          else onDiscardPile();
-          return;
-        }
-        // As dropping the card on the pile does.
-        triggerHaptic('medium');
-        setSelected(null);
-        setGame((g) => discardCard(g, 0, move.cardId));
-      };
-      const after = applyDemoMove(before, move)!;
-      if (move.kind === 'draw') {
-        const top = before.discard[before.discard.length - 1];
-        const topName = cardName(top);
-        if (move.from === 'discard') {
-          const meld = bestArrangement(after.hands[0]).melds.find((m) => m.cards.some((c) => c.id === top.id));
-          const mates = (meld?.cards ?? []).filter((c) => c.id !== top.id);
-          const names = mates.map(cardName).join(' ');
-          const isSet = meld?.kind === 'set';
-          return {
-            titleEn: 'Take the discard',
-            titleAr: 'خذ من المرمى',
-            textEn: `Start each turn by drawing. The ${topName} makes a ${isSet ? 'set' : 'run'} with your ${names}, so take it from the discard pile.`,
-            textAr: `ابدأ كل دور بالسحب. ورقة ${topName} تكمل ${isSet ? 'مجموعة' : 'سلسلة'} مع ${names}، فخذها من المرمى.`,
-            waitFor,
-            focus: () => registry.union(['gin-discard', ...mates.map((c) => c.id)]),
-            run,
-          };
-        }
-        return {
-          titleEn: 'Or draw from the stock',
-          titleAr: 'أو اسحب من الكومة',
-          textEn: `The ${topName} doesn’t help your hand, so draw an unknown card from the stock instead.`,
-          textAr: `ورقة ${topName} لا تفيد يدك، فاسحب ورقة مجهولة من الكومة بدلاً منها.`,
-          waitFor,
-          focus: () => registry.union(['gin-stock', 'gin-discard']),
-          run,
-        };
-      }
-      const card = before.hands[0].find((c) => c.id === move.cardId)!;
-      const name = cardName(card);
-      const dw = deadwoodOf(after.hands[0]);
-      return {
-        titleEn: 'Throw deadwood',
-        titleAr: 'ارمِ ورقة حرة',
-        textEn: `End the turn by discarding. The ${name} fits no meld and high cards cost the most, so throw it. Deadwood is now ${dw}.`,
-        textAr: `أنهِ الدور بالرمي. ورقة ${name} لا تدخل في أي تشكيلة والأوراق العالية تكلّف أكثر، فارمِها. أوراقك الحرة الآن ${dw}.`,
-        waitFor,
-        focus: () => registry.union([card.id, 'gin-discard']),
-        run,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setGame(deal);
-        setSelected(null);
-        setManual(null);
-        setDropFrom(null);
-        setResult(null);
-      },
-      teardown: () => {
-        setGame(saved.game);
-        setSelected(saved.selected);
-        setManual(saved.manual);
-        setDropFrom(saved.dropFrom);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Group your cards into sets (one rank) and runs (one suit in order). Leftover cards are deadwood: get it low, then knock.',
-          textAr: 'اجمع أوراقك في مجموعات من رقم واحد أو سلاسل متتالية من نوع واحد. الأوراق الباقية حرة: قلّلها ثم اطرق.',
-          focus: () => registry.union(deal.hands[0].map((c) => c.id)),
-          readMs: 4200,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'When your deadwood is 10 or less, select a card to throw and tap Knock. Zero deadwood is Gin, worth a 25-point bonus!',
-          textAr: 'حين تصبح أوراقك الحرة 10 أو أقل، اختر ورقة للرمي واضغط اطرق. وصفر يعني جِن ومكافأة 25 نقطة!',
-          focus: () => registry.rect('gin-knock'),
-        },
-      ],
-    };
-  }, [difficulty, dropFrom, manual, onDiscardPile, onStock, registry, result, selected, triggerHaptic]);
-
   return (
     <ArcadeShell
       game="gin_rummy"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -389,15 +273,13 @@ export default function GinRummyScreen() {
       }
       controls={
         <View style={styles.controls}>
-          <View ref={registry.tag('gin-knock')} collapsable={false}>
-            <ArcadeButton
-              skin={skin}
-              label={knockIsGin ? L('Gin!', 'جِن!') : L('Knock', 'اطرق')}
-              icon="hand-left-outline"
-              disabled={!knockLegal}
-              onPress={onKnock}
-            />
-          </View>
+          <ArcadeButton
+            skin={skin}
+            label={knockIsGin ? L('Gin!', 'جِن!') : L('Knock', 'اطرق')}
+            icon="hand-left-outline"
+            disabled={!knockLegal}
+            onPress={onKnock}
+          />
           <View style={styles.controlRow}>
             <ArcadeButton
               skin={skin}
@@ -437,7 +319,6 @@ export default function GinRummyScreen() {
     >
       {({ width, height, celebrate }) => (
         <GinBoard
-          registry={registry}
           game={game}
           selected={selectedId}
           sortBy={sortBy}
@@ -462,8 +343,6 @@ export default function GinRummyScreen() {
 /* ---------------------------------- Board ---------------------------------- */
 
 interface BoardProps {
-  /** Finds cards and piles for demo spotlights. */
-  registry: ViewRegistry;
   game: GinState;
   selected: string | null;
   sortBy: SortBy;
@@ -576,7 +455,6 @@ function layoutHand(
 }
 
 const GinBoard = React.memo(function GinBoard({
-  registry,
   game,
   selected,
   sortBy,
@@ -706,7 +584,6 @@ const GinBoard = React.memo(function GinBoard({
         onPress={myTurnDiscard ? onCard : undefined}
         onPressIn={myTurn ? onHandPressIn : undefined}
         hidden={drag.draggingIds.has(c.id)}
-        register={registry.tag(c.id)}
         snap={drag.landedIds.has(c.id)}
       />
     );
@@ -756,7 +633,6 @@ const GinBoard = React.memo(function GinBoard({
         cardBack={skin.cardBack}
         cardBackArt={skin.cardBackArt}
         hidden={drag.draggingIds.has(c.id)}
-        register={registry.tag(c.id)}
         snap={drag.landedIds.has(c.id)}
       />
     );
@@ -800,14 +676,6 @@ const GinBoard = React.memo(function GinBoard({
         ]}
       />
 
-      {/* Where the stock sits, for demo spotlights */}
-      <View
-        ref={registry.tag('gin-stock')}
-        collapsable={false}
-        pointerEvents="none"
-        style={[styles.pile, { left: stockX, top: pileY, width: pw, height: ph }]}
-      />
-
       {/* Stock (tap or drag its top card into the hand) */}
       <Pressable
         ref={stockRef}
@@ -836,8 +704,6 @@ const GinBoard = React.memo(function GinBoard({
 
       {/* Discard slot (tap to take the top card) */}
       <View
-        ref={registry.tag('gin-discard')}
-        collapsable={false}
         style={[
           styles.emptySlot,
           styles.pile,

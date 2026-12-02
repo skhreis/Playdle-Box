@@ -56,7 +56,8 @@
             "extraProguardRules": "# WorkManager (used by Google Mobile Ads) builds its Room database by reflection.\n# R8 must keep the generated database classes and their no-arg constructors,\n# or the app crashes at launch: Failed to create an instance of WorkDatabase.\n-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n-keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }\n-keep class * extends androidx.work.InputMerger { <init>(); }"
           }
         }
-      ]
+      ],
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true

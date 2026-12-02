@@ -7,8 +7,6 @@ import {
   HudChip,
   useGameTimer,
 } from '../../components/ArcadeShell';
-import type { ViewHandle } from '../../components/CardDrag';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import { formatTime } from '../../components/GameHeader';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
 import { useGameSetting } from '../../hooks/useGameSetting';
@@ -33,7 +31,6 @@ import {
   playableEnds,
   roundOutcome,
 } from './engine';
-import { demoAiChoice, dominoesDemoDeal, isLegalDemoTile, planDominoesDemo } from './demo';
 import { LaidTile, layoutLine } from './layout';
 
 type Phase = 'play' | 'roundOver';
@@ -92,10 +89,8 @@ export default function DominoesScreen() {
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
-  const registry = useViewRegistry();
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
@@ -103,10 +98,6 @@ export default function DominoesScreen() {
   const [difficulty, setDifficulty] = useGameSetting<Difficulty>('dominoes.difficulty', 'medium', DIFFICULTIES);
   const [match, setMatch] = useState<Match>(() => newMatch(2));
   const [selected, setSelected] = useState<number | null>(null);
-  const latestMatch = useRef(match);
-  useEffect(() => {
-    latestMatch.current = match;
-  }, [match]);
   const [shakeToken, setShakeToken] = useState<{ id: number; n: number }>({ id: -1, n: 0 });
 
   const newGame = useCallback((count?: number) => {
@@ -185,8 +176,7 @@ export default function DominoesScreen() {
         setMatch((m) => {
           if (m.phase !== 'play' || m.round !== r) return m;
           if (p !== 0) {
-            // During a demo the AI plays on a fixed random stream, so the scripted opening stays legal.
-            const choice = demoActive ? demoAiChoice(r, difficulty) : aiChoice(r, difficulty);
+            const choice = aiChoice(r, difficulty);
             if (choice) return commit(m, play(r, choice.tileId, choice.end), null);
           }
           return commit(m, pass(r), p);
@@ -195,7 +185,7 @@ export default function DominoesScreen() {
       p === 0 ? 1000 : 750
     );
     return () => clearTimeout(id);
-  }, [commit, demoActive, difficulty, match.phase, match.round, result]);
+  }, [commit, difficulty, match.phase, match.round, result]);
 
   const playTile = useCallback(
     (tileId: number, end: End) => {
@@ -261,103 +251,9 @@ export default function DominoesScreen() {
     hard: L('Hard', 'صعب'),
   };
 
-  // "Watch a demo": a fixed 2-player deal against the AI (at your difficulty,
-  // with a fixed random stream) where your first tiles play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const round = dominoesDemoDeal();
-    const plan = planDominoesDemo(difficulty);
-    if (plan.length === 0) return null;
-    const saved = { match: latestMatch.current, selected, result };
-    const demoMatch: Match = {
-      players: round.hands.length,
-      round,
-      roundNo: 1,
-      scores: round.hands.map(() => 0),
-      phase: 'play',
-      outcome: null,
-      passedBy: null,
-      passToken: 0,
-      roundsWon: 0,
-      dominoes: 0,
-    };
-    const label = (t: Tile) => `${t.a}-${t.b}`;
-
-    const moveSteps = plan.map(({ before, tileId, end }): DemoStep => {
-      const tile = before.hands[0].find((t) => t.id === tileId)!;
-      const name = label(tile);
-      const waitFor = () => {
-        const m = latestMatch.current;
-        return m.phase === 'play' && m.round.current === 0;
-      };
-      const run = () => {
-        if (isLegalDemoTile(latestMatch.current.round, tileId, end)) playTile(tileId, end);
-      };
-      const ends = lineEnds(before.line);
-      if (!ends) {
-        return {
-          titleEn: 'Open with a double',
-          titleAr: 'ابدأ بدبل',
-          textEn: `The highest double opens the round. Lay your ${name}: heavy tiles count against you if the game blocks, so play them early.`,
-          textAr: `أعلى دبل يبدأ الجولة. ضع ${name}، فالقطع الثقيلة تُحسب عليك إذا أُغلقت اللعبة، فالعبها مبكراً.`,
-          waitFor,
-          focus: () => registry.union([`dom-${tileId}`, 'dom-line']),
-          run,
-        };
-      }
-      const onto = end === 'left' ? before.line[0] : before.line[before.line.length - 1];
-      const match = end === 'left' ? ends.left : ends.right;
-      const why =
-        tile.a === tile.b
-          ? { en: ' Doubles are hard to place later, so play them early.', ar: ' الدبل يصعب وضعه لاحقاً، فالعبه مبكراً.' }
-          : { en: ' It is your heaviest tile that fits.', ar: ' وهي أثقل قطعة مناسبة لديك.' };
-      return {
-        titleEn: 'Match an open end',
-        titleAr: 'طابق طرفاً مفتوحاً',
-        textEn: `The line ends in ${ends.left} and ${ends.right}. Your ${name} has a ${match}, so it goes on the ${end} end.${why.en}`,
-        textAr: `طرفا الخط ${ends.left} و${ends.right}. قطعتك ${name} فيها ${match}، فتوضع على الطرف ${end === 'left' ? 'الأيسر' : 'الأيمن'}.${why.ar}`,
-        waitFor,
-        focus: () => registry.union([`dom-${tileId}`, `dom-${onto.tile.id}`]),
-        run,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setMatch(demoMatch);
-        setSelected(null);
-        setResult(null);
-      },
-      teardown: () => {
-        setMatch(saved.match);
-        setSelected(saved.selected);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Play all your tiles first. Each tile must match a number at an open end of the line; the winner scores the pips left with rivals.',
-          textAr: 'تخلّص من كل قطعك أولاً. يجب أن يطابق رقم القطعة أحد طرفي الخط المفتوحين، ويكسب الفائز نقاط القطع الباقية مع خصمه.',
-          focus: () => registry.union(['dom-line', ...round.hands[0].map((t) => `dom-${t.id}`)]),
-          readMs: 4200,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Keep tiles with different numbers so you can always follow, and watch which numbers your rival passes on.',
-          textAr: 'احتفظ بقطع بأرقام مختلفة لتجد دائماً ما يناسب، وراقب الأرقام التي يمرّر عليها خصمك.',
-        },
-      ],
-    };
-  }, [difficulty, playTile, registry, result, selected]);
-
   return (
     <ArcadeShell
       game="dominoes"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={() => newGame()}
       result={result}
@@ -413,15 +309,8 @@ export default function DominoesScreen() {
     >
       {({ width, height, celebrate }) => (
         <>
-          <Celebrator
-            // Remounts when a demo starts or ends, so swapping matches is no new domino.
-            key={demoActive ? 'demo' : 'game'}
-            token={match.dominoes}
-            celebrate={celebrate}
-            label={L('Domino!', 'دومينو!')}
-          />
+          <Celebrator token={match.dominoes} celebrate={celebrate} label={L('Domino!', 'دومينو!')} />
           <Table
-            registry={registry}
             width={width}
             height={height}
             skin={skin}
@@ -477,7 +366,6 @@ const Table = memo(function Table({
   onEnd,
   onNextRound,
   L,
-  registry,
 }: {
   width: number;
   height: number;
@@ -491,8 +379,6 @@ const Table = memo(function Table({
   onEnd: (tileId: number, end: End) => void;
   onNextRound: () => void;
   L: (en: string, ar: string) => string;
-  /** Finds tiles for demo spotlights. */
-  registry: ViewRegistry;
 }) {
   const r = match.round;
   const colors = useMemo(() => tileColors(skin), [skin]);
@@ -560,8 +446,6 @@ const Table = memo(function Table({
 
       {/* Line of play */}
       <View
-        ref={registry.tag('dom-line')}
-        collapsable={false}
         style={[
           styles.felt,
           {
@@ -573,14 +457,7 @@ const Table = memo(function Table({
       >
         <View style={{ width: lineW, height: lineH }}>
           {laid.tiles.map((t) => (
-            <LineTile
-              key={t.id}
-              t={t}
-              unit={laid.unit}
-              colors={colors}
-              fresh={t.id === r.lastPlayed}
-              register={registry.tag(`dom-${t.id}`)}
-            />
+            <LineTile key={t.id} t={t} unit={laid.unit} colors={colors} fresh={t.id === r.lastPlayed} />
           ))}
           {r.line.length === 0 && match.phase === 'play' && (
             <View style={[StyleSheet.absoluteFill, styles.center]}>
@@ -645,7 +522,6 @@ const Table = memo(function Table({
             accent={skin.accent}
             shakeN={shake.id === t.id ? shake.n : 0}
             onPress={onTile}
-            register={registry.tag(`dom-${t.id}`)}
           />
         ))}
         {hand.length === 0 && (
@@ -822,14 +698,11 @@ const LineTile = memo(function LineTile({
   unit,
   colors,
   fresh,
-  register,
 }: {
   t: LaidTile;
   unit: number;
   colors: { face: string; pip: string; edge: string };
   fresh: boolean;
-  /** Callback ref (demo spotlights). */
-  register?: (el: ViewHandle | null) => void;
 }) {
   const [pos] = useState(() => new Animated.ValueXY({ x: t.x, y: t.y }));
   const [pop] = useState(() => new Animated.Value(fresh ? 0 : 1));
@@ -841,7 +714,6 @@ const LineTile = memo(function LineTile({
   }, [pop]);
   return (
     <Animated.View
-      ref={register}
       style={{
         position: 'absolute',
         left: 0,
@@ -867,7 +739,6 @@ const HandTile = memo(function HandTile({
   accent,
   shakeN,
   onPress,
-  register,
 }: {
   tile: Tile;
   unit: number;
@@ -876,8 +747,6 @@ const HandTile = memo(function HandTile({
   accent: string;
   shakeN: number;
   onPress: (t: Tile) => void;
-  /** Callback ref (demo spotlights). */
-  register?: (el: ViewHandle | null) => void;
 }) {
   const [lift] = useState(() => new Animated.Value(0));
   const [shake] = useState(() => new Animated.Value(0));
@@ -895,7 +764,7 @@ const HandTile = memo(function HandTile({
     ]).start();
   }, [shake, shakeN]);
   return (
-    <Pressable ref={register} onPress={() => onPress(tile)} hitSlop={4}>
+    <Pressable onPress={() => onPress(tile)} hitSlop={4}>
       <Animated.View
         style={[
           styles.handTile,

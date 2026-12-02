@@ -13,9 +13,6 @@ import { useGameSetting } from '../../hooks/useGameSetting';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { Rect, ViewHandle } from '../../components/CardDrag';
-import { planReversiDemo, reversiDemoAiMove, reversiDemoBoard } from './demo';
 import {
   Board,
   Difficulty,
@@ -78,32 +75,13 @@ function contrastOn(hex: string): string {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6 ? '#000000' : '#FFFFFF';
 }
 
-/** Window rectangle around some squares of the grid tagged 'board'. */
-async function squaresRect(registry: ViewRegistry, sqs: number[]): Promise<Rect | null> {
-  const b = await registry.rect('board');
-  if (!b) return null;
-  const s = b.width / 8;
-  const rows = sqs.map((q) => Math.floor(q / 8));
-  const cols = sqs.map((q) => q % 8);
-  const r0 = Math.min(...rows);
-  const c0 = Math.min(...cols);
-  return {
-    x: b.x + c0 * s,
-    y: b.y + r0 * s,
-    width: (Math.max(...cols) - c0 + 1) * s,
-    height: (Math.max(...rows) - r0 + 1) * s,
-  };
-}
-
 export default function ReversiScreen() {
   const skin = useArcadeSkin('reversi');
   const L = useLocalText();
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   useEffect(() => {
     secondsRef.current = seconds;
@@ -113,10 +91,6 @@ export default function ReversiScreen() {
   const [turn, setTurn] = useState<Turn>('player');
   const [notice, setNotice] = useState<string | null>(null);
   const [bigFlip, setBigFlip] = useState(0);
-  const latest = useRef({ game, turn });
-  useEffect(() => {
-    latest.current = { game, turn };
-  }, [game, turn]);
 
   const newGame = useCallback(() => {
     setGame(freshGame());
@@ -176,29 +150,13 @@ export default function ReversiScreen() {
   useEffect(() => {
     if (turn !== 'ai') return;
     const id = setTimeout(() => {
-      // In the demo the AI's replies are seeded, so the scripted moves stay legal.
-      const sq = demoActive
-        ? reversiDemoAiMove(game.board, game.yourMoves - 1)
-        : chooseAiMove(game.board, difficulty);
+      const sq = chooseAiMove(game.board, difficulty);
       if (sq === null) return;
       setGame((g) => withMove(g, sq, -1));
       setTurn('anim');
     }, 450);
     return () => clearTimeout(id);
-  }, [demoActive, difficulty, game.board, game.yourMoves, turn]);
-
-  const place = useCallback(
-    (g: GameState, sq: number) => {
-      const next = withMove(g, sq, 1);
-      const flipped = Object.keys(next.flipOrder).length;
-      triggerHaptic(flipped >= 5 ? 'medium' : 'light');
-      if (flipped >= 6) setBigFlip((n) => n + 1);
-      setNotice(null);
-      setGame(next);
-      setTurn('anim');
-    },
-    [triggerHaptic]
-  );
+  }, [difficulty, game.board, turn]);
 
   const onSquare = useCallback(
     (sq: number) => {
@@ -207,79 +165,16 @@ export default function ReversiScreen() {
         if (game.board[sq] === 0) triggerHaptic('error');
         return;
       }
-      place(game, sq);
+      const next = withMove(game, sq, 1);
+      const flipped = Object.keys(next.flipOrder).length;
+      triggerHaptic(flipped >= 5 ? 'medium' : 'light');
+      if (flipped >= 6) setBigFlip((n) => n + 1);
+      setNotice(null);
+      setGame(next);
+      setTurn('anim');
     },
-    [game, place, playerMoves, triggerHaptic, turn]
+    [game, playerMoves, triggerHaptic, turn]
   );
-
-  // "Watch a demo": a fixed early position; a sandwich that flips a line of
-  // discs, then grabbing a corner the AI left open.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const start = reversiDemoBoard();
-    const plan = planReversiDemo(start);
-    if (plan.length === 0) return null;
-    const saved = { game: latest.current.game, turn: latest.current.turn, notice, result };
-    const myTurn = () => latest.current.turn === 'player';
-
-    const moveSteps: DemoStep[] = plan.map((m) => ({
-      ...(m.corner
-        ? {
-            titleEn: 'Take the corner',
-            titleAr: 'خذ الزاوية',
-            textEn: 'A corner disc can never be flipped back, so grab corners when you can. Avoid squares next to an empty corner.',
-            textAr: 'قرص الزاوية لا ينقلب أبداً، فاغتنم الزوايا متى استطعت. وتجنّب المربعات المجاورة لزاوية فارغة.',
-          }
-        : {
-            titleEn: 'Sandwich to flip',
-            titleAr: 'احصر لتقلب',
-            textEn: `A move must trap AI discs in a line between your new disc and one of yours. Here ${m.flips.length} discs flip to your side.`,
-            textAr: `يجب أن تحصر النقلة أقراص الكمبيوتر في خط بين قرصك الجديد وأحد أقراصك. هنا تنقلب ${m.flips.length} أقراص لصالحك.`,
-          }),
-      focus: () => squaresRect(registry, [m.sq, ...m.flips]),
-      waitFor: myTurn,
-      run: () => {
-        const { game: g, turn: t } = latest.current;
-        if (t !== 'player' || !legalMoves(g.board, 1).includes(m.sq)) return;
-        place(g, m.sq);
-      },
-      afterMs: 1500,
-    }));
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setGame({ ...freshGame(), board: start });
-        setTurn('player');
-        setNotice(null);
-        setResult(null);
-      },
-      teardown: () => {
-        setGame(saved.game);
-        setTurn(saved.turn);
-        setNotice(saved.notice);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Own more discs than the AI when nobody can move. The dots show where you may play.',
-          textAr: 'امتلك أقراصاً أكثر من الكمبيوتر حين لا يستطيع أحد اللعب. النقاط تبيّن أين يمكنك اللعب.',
-          focus: () => registry.rect('board'),
-          readMs: 3600,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Early on, fewer discs often means more choices later. Build toward corners and edges.',
-          textAr: 'في البداية، قلة الأقراص تعني غالباً خيارات أكثر لاحقاً. ابنِ نحو الزوايا والحواف.',
-          waitFor: myTurn,
-        },
-      ],
-    };
-  }, [notice, place, registry, result]);
 
   const turnLabel =
     turn === 'player'
@@ -297,7 +192,6 @@ export default function ReversiScreen() {
   return (
     <ArcadeShell
       game="reversi"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -332,8 +226,7 @@ export default function ReversiScreen() {
         <>
           <Celebrator token={bigFlip} celebrate={celebrate} label={L('Big flip!', 'قلب كبير!')} />
           <ReversiBoard
-            key={`${roundKey}-${demoActive ? 'demo' : 'game'}`}
-            register={registry.tag('board')}
+            key={roundKey}
             size={Math.floor(Math.min(width - 8, height - 8) / 8)}
             skin={skin}
             game={game}
@@ -368,14 +261,12 @@ function Celebrator({
 /* --------------------------------- Board --------------------------------- */
 
 const ReversiBoard = memo(function ReversiBoard({
-  register,
   size,
   skin,
   game,
   moves,
   onSquare,
 }: {
-  register: (el: ViewHandle | null) => void;
   size: number;
   skin: ArcadeSkin;
   game: GameState;
@@ -416,9 +307,7 @@ const ReversiBoard = memo(function ReversiBoard({
         },
       ]}
     >
-      <View ref={register} collapsable={false} style={[styles.grid, { width: size * 8, height: size * 8 }]}>
-        {cells}
-      </View>
+      <View style={[styles.grid, { width: size * 8, height: size * 8 }]}>{cells}</View>
     </View>
   );
 });

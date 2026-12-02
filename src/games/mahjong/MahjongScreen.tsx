@@ -9,8 +9,6 @@ import {
   useGameTimer,
 } from '../../components/ArcadeShell';
 import { formatTime } from '../../components/GameHeader';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { ViewHandle } from '../../components/CardDrag';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
 import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
@@ -29,7 +27,6 @@ import {
   preferTransposed,
   tileSize,
 } from './engine';
-import { canMatch, mahjongDemoDeal, planMahjongDemo } from './demo';
 
 interface Game {
   deal: Deal;
@@ -37,41 +34,13 @@ interface Game {
   matches: number;
 }
 
-const WIND_NAMES: Record<string, [string, string]> = {
-  wE: ['East wind', 'ريح الشرق'],
-  wS: ['South wind', 'ريح الجنوب'],
-  wW: ['West wind', 'ريح الغرب'],
-  wN: ['North wind', 'ريح الشمال'],
-};
-const DRAGON_NAMES: Record<string, [string, string]> = {
-  rR: ['red dragon', 'التنين الأحمر'],
-  rG: ['green dragon', 'التنين الأخضر'],
-  rW: ['white dragon', 'التنين الأبيض'],
-};
-
-/** Plain tile name for demo captions: [English, Arabic]. */
-function tileName(face: string): [string, string] {
-  const n = face.slice(1);
-  if (face[0] === 'd') return [`${n}-dot`, `${n} دوائر`];
-  if (face[0] === 'b') return [`${n}-bamboo`, `${n} خيزران`];
-  if (face[0] === 'c') return [`${n}-character`, `${n} أحرف`];
-  if (face[0] === 'f') return ['flower', 'الزهرة'];
-  if (face[0] === 's') return ['season', 'الفصل'];
-  return WIND_NAMES[face] ?? DRAGON_NAMES[face] ?? [face, face];
-}
-
-/** Delay between the two taps of a demo match, so the selection shows. */
-const DEMO_TAP_GAP = 450;
-
 export default function MahjongScreen() {
   const skin = useArcadeSkin('mahjong');
   const L = useLocalText();
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   useEffect(() => {
     secondsRef.current = seconds;
@@ -167,110 +136,9 @@ export default function MahjongScreen() {
   }, [handleTap]);
   const onTap = useCallback((i: number) => tapRef.current(i), []);
 
-  const latestGame = useRef(game);
-  useEffect(() => {
-    latestGame.current = game;
-  }, [game]);
-
-  // "Watch a demo": a fixed Quick 72 deal whose first moves play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const current = latestGame.current;
-    if (!current) return null;
-    const deal = mahjongDemoDeal(current.deal.transposed);
-    const plan = planMahjongDemo(deal);
-    if (plan.blocked < 0 || plan.pairs.length === 0) return null;
-    const saved = { game: current, selected, combo, result };
-    const isDemoDeal = () => latestGame.current?.deal === deal;
-    const tag = (i: number) => `tile${i}`;
-
-    const pairSteps: DemoStep[] = plan.pairs.map(([a, b], n) => {
-      const face = deal.tiles[a].face;
-      const [en, ar] = tileName(face);
-      const bonus = face[0] === 'f' || face[0] === 's';
-      const high = Math.max(deal.tiles[a].z, deal.tiles[b].z) > 0;
-      const textEn =
-        n === 0
-          ? `Both ${en} tiles are free: nothing on top, and a side open. Tap one, then the other, to remove the pair.`
-          : bonus
-            ? `Any ${en} matches any other ${en}. Tap both to clear them.`
-            : high
-              ? `The two ${en} tiles match too. Taking tiles off the tall stack early opens up the tiles below.`
-              : `The two ${en} tiles match too. Each pair you clear can free the tiles beside it.`;
-      const textAr =
-        n === 0
-          ? `قطعتا ${ar} حرّتان: لا شيء فوقهما وأحد جانبيهما مفتوح. المس إحداهما ثم الأخرى لإزالة الزوج.`
-          : bonus
-            ? `أي ${ar} تطابق أي ${ar} أخرى. المس القطعتين لإزالتهما.`
-            : high
-              ? `قطعتا ${ar} متطابقتان أيضاً. إزالة القطع عن الكومة العالية مبكراً تكشف ما تحتها.`
-              : `قطعتا ${ar} متطابقتان أيضاً. كل زوج تزيله قد يحرّر القطع المجاورة له.`;
-      return {
-        titleEn: n === 0 ? 'Match a free pair' : 'Another pair',
-        titleAr: n === 0 ? 'طابق زوجاً حراً' : 'زوج آخر',
-        textEn,
-        textAr,
-        focus: () => registry.union([tag(a), tag(b)]),
-        run: () => {
-          const g = latestGame.current;
-          if (!g || g.deal !== deal || !canMatch(deal, g.present, a, b)) return;
-          onTap(a);
-          setTimeout(() => {
-            if (isDemoDeal()) onTap(b);
-          }, DEMO_TAP_GAP);
-        },
-        afterMs: 1100 + DEMO_TAP_GAP,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setResult(null);
-        setSelected(null);
-        setCombo((c) => ({ count: 0, at: 0, token: c.token }));
-        setGame({ deal, present: deal.tiles.map(() => true), matches: 0 });
-      },
-      teardown: () => {
-        setGame(saved.game);
-        setSelected(saved.selected);
-        setCombo((c) => ({ ...saved.combo, token: c.token }));
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Clear every tile in matching pairs. You can only take free tiles, and the round is lost when no free pair is left.',
-          textAr: 'أزل كل البلاط في أزواج متطابقة. لا يمكنك أخذ إلا القطع الحرة، وتخسر الجولة إذا لم يبقَ زوج حر.',
-          focus: () => registry.rect('board'),
-          readMs: 4200,
-        },
-        {
-          titleEn: 'Not free yet',
-          titleAr: 'ليست حرة بعد',
-          textEn: 'This tile is stuck: tiles touch both its left and right sides. A tile is free when nothing is on top and one side is open.',
-          textAr: 'هذه القطعة محجوزة: البلاط يلامس جانبيها الأيمن والأيسر. تكون القطعة حرة إذا لم يغطّها شيء وكان أحد جانبيها مفتوحاً.',
-          focus: () => registry.rect(tag(plan.blocked)),
-          run: () => {
-            if (isDemoDeal()) onTap(plan.blocked);
-          },
-        },
-        ...pairSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Before matching, check which pair frees the most tiles. When three copies are free, choose carefully which one to leave. Good luck!',
-          textAr: 'قبل المطابقة، انظر أي زوج يحرّر أكثر القطع. وإذا كانت ثلاث نسخ حرة فاختر بعناية أيها تترك. بالتوفيق!',
-        },
-      ],
-    };
-  }, [combo, onTap, registry, result, selected]);
-
   return (
     <ArcadeShell
       game="mahjong"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -317,7 +185,6 @@ export default function MahjongScreen() {
             shake={shake}
             onTap={onTap}
             onNeedDeal={onNeedDeal}
-            registry={registry}
           />
         </>
       )}
@@ -367,7 +234,6 @@ const MahjongBoard = memo(function MahjongBoard({
   shake,
   onTap,
   onNeedDeal,
-  registry,
 }: {
   width: number;
   height: number;
@@ -377,7 +243,6 @@ const MahjongBoard = memo(function MahjongBoard({
   shake: { id: number; n: number };
   onTap: (i: number) => void;
   onNeedDeal: (width: number, height: number) => void;
-  registry: ViewRegistry;
 }) {
   useEffect(() => {
     if (!game) onNeedDeal(width, height);
@@ -420,7 +285,7 @@ const MahjongBoard = memo(function MahjongBoard({
   const { b, tw, th, dz, edge, boardW, boardH, order } = geo;
 
   return (
-    <View ref={registry.tag('board')} collapsable={false} style={{ width: boardW, height: boardH }}>
+    <View style={{ width: boardW, height: boardH }}>
       {order.map((i) => {
         const t = game.deal.tiles[i];
         return (
@@ -438,7 +303,6 @@ const MahjongBoard = memo(function MahjongBoard({
             shakeN={shake.id === i ? shake.n : 0}
             colors={colors}
             onTap={onTap}
-            register={registry.tag(`tile${i}`)}
           />
         );
       })}
@@ -459,7 +323,6 @@ const MjTileView = memo(function MjTileView({
   shakeN,
   colors,
   onTap,
-  register,
 }: {
   index: number;
   tile: MjTile;
@@ -473,8 +336,6 @@ const MjTileView = memo(function MjTileView({
   shakeN: number;
   colors: TileColors;
   onTap: (i: number) => void;
-  /** Callback ref on the tile view (demo spotlights find tiles with it). */
-  register?: (el: ViewHandle | null) => void;
 }) {
   const [gone] = useState(() => new Animated.Value(present ? 0 : 1));
   const [shake] = useState(() => new Animated.Value(0));
@@ -504,7 +365,6 @@ const MjTileView = memo(function MjTileView({
   const radius = Math.max(3, tw * 0.14);
   return (
     <Animated.View
-      ref={register}
       pointerEvents={present ? 'auto' : 'none'}
       style={{
         position: 'absolute',

@@ -9,9 +9,6 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { SHADOWS } from '../../theme';
-import { DemoScript, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { Rect, ViewHandle } from '../../components/CardDrag';
-import { minesDemoBoard, planMinesDemo } from './demo';
 import {
   MineBoard,
   MineDifficulty,
@@ -51,23 +48,6 @@ function numberColor(n: number, skin: ArcadeSkin): string {
     default:
       return skin.textMuted;
   }
-}
-
-/** Window rectangle around some cells of the grid tagged 'grid'. */
-async function cellsRect(registry: ViewRegistry, cells: number[], cols: number): Promise<Rect | null> {
-  const g = await registry.rect('grid');
-  if (!g) return null;
-  const s = g.width / cols;
-  const rows = cells.map((i) => Math.floor(i / cols));
-  const cs = cells.map((i) => i % cols);
-  const r0 = Math.min(...rows);
-  const c0 = Math.min(...cs);
-  return {
-    x: g.x + c0 * s,
-    y: g.y + r0 * s,
-    width: (Math.max(...cs) - c0 + 1) * s,
-    height: (Math.max(...rows) - r0 + 1) * s,
-  };
 }
 
 /* ----------------------------------- Cell ----------------------------------- */
@@ -245,7 +225,6 @@ const MineCell = memo(function MineCell({
 /* ---------------------------------- Board ---------------------------------- */
 
 interface BoardProps {
-  register: (el: ViewHandle | null) => void;
   board: MineBoard;
   phase: Phase;
   width: number;
@@ -256,7 +235,6 @@ interface BoardProps {
 }
 
 const MineGrid = memo(function MineGrid({
-  register,
   board,
   phase,
   width,
@@ -311,9 +289,7 @@ const MineGrid = memo(function MineGrid({
         },
       ]}
     >
-      <View ref={register} collapsable={false} style={[styles.grid, { width: cell * board.cols }]}>
-        {cells}
-      </View>
+      <View style={[styles.grid, { width: cell * board.cols }]}>{cells}</View>
     </View>
   );
 });
@@ -349,9 +325,7 @@ export default function MinesweeperScreen() {
     return createMineBoard({ rows: cfgRows, cols: cfgCols, mines: cfgMines });
   }, [stored, cfgRows, cfgCols, cfgMines]);
 
-  const [demoActive, setDemoActive] = useState(false);
-  const registry = useViewRegistry();
-  const seconds = useGameTimer(phase === 'playing' && !demoActive, roundKey);
+  const seconds = useGameTimer(phase === 'playing', roundKey);
   const secondsRef = useRef(seconds);
   const boardRef = useRef(board);
   const phaseRef = useRef(phase);
@@ -497,98 +471,6 @@ export default function MinesweeperScreen() {
     [doFlag, doReveal]
   );
 
-  // "Watch a demo": a fixed Easy field; a safe first tap, a flag on a mine
-  // that a number proves, then a cell that the flag proves safe.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const start = minesDemoBoard();
-    const plan = planMinesDemo(start);
-    if (plan.length === 0) return null;
-    const cols = start.cols;
-    const saved = { board: boardRef.current, phase: phaseRef.current, mode: modeRef.current, result };
-    const moveSteps = plan.map((m) => {
-      if (m.kind === 'open') {
-        return {
-          titleEn: 'First tap is safe',
-          titleAr: 'اللمسة الأولى آمنة',
-          textEn: 'Tap any cell to start. The first tap never hits a mine and usually opens a whole area.',
-          textAr: 'المس أي خانة لتبدأ. اللمسة الأولى لا تصيب لغماً أبداً، وغالباً تكشف منطقة كاملة.',
-          focus: () => cellsRect(registry, [m.idx], cols),
-          run: () => {
-            if (!boardRef.current.revealed[m.idx]) doReveal(m.idx);
-          },
-          afterMs: 1500,
-        };
-      }
-      if (m.kind === 'flag') {
-        return {
-          titleEn: 'Numbers count mines',
-          titleAr: 'الأرقام تعدّ الألغام',
-          textEn: 'A number counts the mines touching it. This 1 has only one hidden neighbour, so that cell is a mine. Flag it.',
-          textAr: 'يبيّن الرقم عدد الألغام المجاورة له. هذا الرقم 1 يجاور خانة مخفية واحدة فقط، فهي لغم. ضع عليها علماً.',
-          focus: () => cellsRect(registry, [m.clue, m.idx], cols),
-          run: () => {
-            const b = boardRef.current;
-            if (!b.revealed[m.idx] && !b.flagged[m.idx]) doFlag(m.idx);
-          },
-        };
-      }
-      return {
-        titleEn: 'Open the safe cell',
-        titleAr: 'اكشف الخانة الآمنة',
-        textEn: 'This 1 already touches the flagged mine, so its other hidden cells are safe to open.',
-        textAr: 'هذا الرقم 1 يجاور اللغم الذي وضعت عليه علماً، لذا فبقية الخانات المخفية حوله آمنة.',
-        focus: () => cellsRect(registry, [m.clue, m.idx], cols),
-        run: () => {
-          const b = boardRef.current;
-          if (!b.revealed[m.idx] && !b.flagged[m.idx]) doReveal(m.idx);
-        },
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        commitBoard(start);
-        commitPhase('ready');
-        modeRef.current = 'reveal';
-        setMode('reveal');
-        setResult(null);
-      },
-      teardown: () => {
-        commitBoard(saved.board);
-        commitPhase(saved.phase);
-        modeRef.current = saved.mode;
-        setMode(saved.mode);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Open every safe cell without touching a mine. Tapping a mine ends the round.',
-          textAr: 'اكشف كل الخانات الآمنة دون أن تلمس لغماً. لمس لغم ينهي الجولة.',
-          focus: () => registry.rect('grid'),
-          readMs: 3400,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Flag mode',
-          titleAr: 'وضع العلم',
-          textEn: 'Switch to Flag to place flags with a tap, or long-press a cell in either mode.',
-          textAr: 'بدّل إلى علم لتضع الأعلام بلمسة، أو اضغط مطولاً على خانة في أي وضع.',
-          focus: () => registry.rect('modes'),
-        },
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Look for numbers whose mines are all found: everything else around them is safe. Guess only as a last resort.',
-          textAr: 'ابحث عن الأرقام التي وجدت كل ألغامها، فكل ما حولها آمن. ولا تخمّن إلا عند الضرورة.',
-        },
-      ],
-    };
-  }, [commitBoard, commitPhase, doFlag, doReveal, registry, result]);
-
   const minesLeft = board.mineCount - flagCount(board);
   const rowStyle = [styles.row, isRTL && styles.rowReverse];
 
@@ -601,7 +483,6 @@ export default function MinesweeperScreen() {
   return (
     <ArcadeShell
       game="minesweeper"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -626,7 +507,7 @@ export default function MinesweeperScreen() {
               />
             ))}
           </View>
-          <View ref={registry.tag('modes')} collapsable={false} style={rowStyle}>
+          <View style={rowStyle}>
             <ArcadeButton
               skin={skin}
               icon="hand-left-outline"
@@ -656,8 +537,7 @@ export default function MinesweeperScreen() {
         celebrateRef.current = celebrate;
         return (
           <MineGrid
-            key={`${roundKey}-${demoActive ? 'demo' : 'game'}`}
-            register={registry.tag('grid')}
+            key={roundKey}
             board={board}
             phase={phase}
             width={width}

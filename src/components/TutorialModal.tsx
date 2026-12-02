@@ -70,9 +70,11 @@ interface Props {
   /** First automatic showing: the player reads through it (no skipping). */
   firstRun: boolean;
   onClose: () => void;
+  /** Shows a "Watch the video" link that opens the game's how-to-play clip. */
+  onWatchVideo?: () => void;
 }
 
-export function TutorialModal({ game, title, accent, visible, firstRun, onClose }: Props) {
+export function TutorialModal({ game, title, accent, visible, firstRun, onClose, onWatchVideo }: Props) {
   const { language, isRTL } = useLanguage();
   const { activeTheme: theme, triggerHaptic } = usePlayer();
   const steps = TUTORIALS[game];
@@ -194,6 +196,23 @@ export function TutorialModal({ game, title, accent, visible, firstRun, onClose 
             )}
           </View>
 
+          {onWatchVideo && (
+            <Pressable
+              onPress={() => {
+                onClose();
+                onWatchVideo();
+              }}
+              hitSlop={6}
+              accessibilityRole="button"
+              style={[styles.videoLink, { borderColor: accent }, isRTL && styles.rowReverse]}
+            >
+              <Ionicons name="play-circle" size={18} color={accent} />
+              <Text style={[styles.videoLinkText, { color: accent }]}>
+                {ar ? 'شاهد الفيديو' : 'Watch the video'}
+              </Text>
+            </Pressable>
+          )}
+
           {!firstRun && !last && (
             <Pressable onPress={onClose} hitSlop={6} style={styles.skip}>
               <Text style={[styles.skipText, { color: theme.textMuted }]}>{ar ? 'تخطي' : 'Skip'}</Text>
@@ -281,5 +300,16 @@ const styles = StyleSheet.create({
   },
   playText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
   skip: { marginTop: 12, paddingVertical: 2 },
+  videoLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: RADIUS.full,
+    borderWidth: 1.5,
+  },
+  videoLinkText: { fontSize: 13, fontWeight: '800' },
   skipText: { fontSize: 13, fontWeight: '700' },
 });

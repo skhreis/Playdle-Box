@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import {
   DragArena,
   DropZone,
@@ -38,7 +37,6 @@ import {
   SUITS,
   topCard,
 } from './engine';
-import { applyDemoMove, cardName, crazyEightsDemoDeal, demoAiAction, planCrazyEightsDemo } from './demo';
 
 const DIFFICULTIES: readonly Difficulty[] = ['easy', 'medium', 'hard'];
 
@@ -73,19 +71,12 @@ export default function CrazyEightsScreen() {
   const [game, setGame] = useState<CrazyEightsState>(createCrazyEightsGame);
   const [played, setPlayed] = useState(0);
   const [difficulty, setDifficulty] = useGameSetting<Difficulty>('crazy_eights.difficulty', 'medium', DIFFICULTIES);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
-  const registry = useViewRegistry();
-  const boardRef = useRef<BoardActions | null>(null);
-  const latestGame = useRef(game);
   useEffect(() => {
     secondsRef.current = seconds;
   }, [seconds]);
-  useEffect(() => {
-    latestGame.current = game;
-  }, [game]);
 
   const newGame = useCallback(() => {
     roundToken.current += 1;
@@ -146,118 +137,9 @@ export default function CrazyEightsScreen() {
     hard: L('Hard', 'صعب'),
   };
 
-  // "Watch a demo": a fixed deal against the AI (at your difficulty, with a
-  // fixed random stream) where your first moves play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = crazyEightsDemoDeal();
-    const plan = planCrazyEightsDemo(difficulty);
-    if (plan.length === 0) return null;
-    const saved = { game: latestGame.current, played, result };
-    const myTurn = () => {
-      const g = latestGame.current;
-      return g.turn === 0 && g.winner === null;
-    };
-
-    const moveSteps = plan.map(({ before, move }): DemoStep => {
-      const top = topCard(before);
-      const topName = cardName(top);
-      const follow = SUIT_SYMBOLS[before.activeSuit];
-      const run = () => {
-        if (!applyDemoMove(latestGame.current, move)) return;
-        if (move.kind === 'draw') boardRef.current?.draw();
-        else boardRef.current?.play(move.cardId, move.suit);
-      };
-      if (move.kind === 'draw') {
-        const what = before.activeSuit === top.suit ? topName : follow;
-        return {
-          titleEn: 'No match? Draw',
-          titleAr: 'لا تطابق؟ اسحب',
-          textEn: `Nothing matches the ${what} and you have no 8. Tap the pile to draw a card, up to 3 a turn.`,
-          textAr: `لا ورقة تطابق ${what} وليس لديك ثمانية. اضغط الكومة لتسحب ورقة، حتى 3 في الدور.`,
-          waitFor: myTurn,
-          focus: () => registry.union(['c8-draw', 'c8-discard']),
-          run,
-        };
-      }
-      const card = before.hands[0].find((c) => c.id === move.cardId)!;
-      const name = cardName(card);
-      const focus = () => registry.union([card.id, 'c8-discard']);
-      if (move.lesson === 'rank') {
-        return {
-          titleEn: 'Match the rank',
-          titleAr: 'طابق الرقم',
-          textEn: `Your ${name} has the same rank as the ${topName}, so it goes on top even though the suit is different.`,
-          textAr: `ورقتك ${name} لها رقم ${topName} نفسه، فتُلعب فوقها رغم اختلاف النوع.`,
-          waitFor: myTurn,
-          focus,
-          run,
-        };
-      }
-      if (move.lesson === 'suit') {
-        return {
-          titleEn: 'Match the suit',
-          titleAr: 'طابق النوع',
-          textEn: `The suit to follow is ${follow}. Your ${name} is the same suit, so play it.`,
-          textAr: `النوع المطلوب هو ${follow}، وورقتك ${name} من النوع نفسه، فالعبها.`,
-          waitFor: myTurn,
-          focus,
-          run,
-        };
-      }
-      const call = SUIT_SYMBOLS[move.suit ?? before.activeSuit];
-      return {
-        titleEn: 'Eights are wild',
-        titleAr: 'الثمانيات جوكر',
-        textEn: `Nothing else fits, but an 8 goes on anything. Play the ${name} and call ${call}, the suit you hold most.`,
-        textAr: `لا ورقة أخرى تناسب، لكن الثمانية تُلعب على أي ورقة. العب ${name} واختر ${call}، النوع الأكثر في يدك.`,
-        waitFor: myTurn,
-        focus,
-        run,
-      };
-    });
-
-    return {
-      setup: () => {
-        // Drop any pending result of your own round; it comes back on teardown.
-        roundToken.current += 1;
-        setDemoActive(true);
-        setGame(deal);
-        setPlayed(0);
-        setResult(null);
-      },
-      teardown: () => {
-        roundToken.current += 1;
-        setGame(saved.game);
-        setPlayed(saved.played);
-        setResult(saved.result);
-        setDemoActive(false);
-        // Your round had just ended and its result was still on its way.
-        if (saved.game.winner !== null && !saved.result) commit(saved.game, false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Be the first to play every card in your hand. Each card must match the top card’s suit or rank.',
-          textAr: 'كن أول من يلعب كل أوراق يده. يجب أن تطابق كل ورقة نوع الورقة العليا أو رقمها.',
-          focus: () => registry.union([...deal.hands[0].map((c) => c.id), 'c8-discard']),
-          readMs: 4000,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Play high cards early and save your eights for when nothing else fits. Watch out for anyone down to one card!',
-          textAr: 'العب الأوراق العالية مبكراً واحتفظ بالثمانيات لوقت الحاجة. وانتبه لمن بقيت معه ورقة واحدة!',
-        },
-      ],
-    };
-  }, [commit, difficulty, played, registry, result]);
-
   return (
     <ArcadeShell
       game="crazy_eights"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -289,11 +171,7 @@ export default function CrazyEightsScreen() {
     >
       {({ width, height, celebrate }) => (
         <CrazyEightsBoard
-          // A fresh board for the demo and again after it (no stray flights or suit picker).
-          key={demoActive ? 'demo' : roundKey}
-          demoRef={boardRef}
-          demoActive={demoActive}
-          registry={registry}
+          key={roundKey}
           game={game}
           difficulty={difficulty}
           width={width}
@@ -437,17 +315,7 @@ const Seat = React.memo(function Seat({
 
 /* ---------------------------------- Board ---------------------------------- */
 
-/** Moves the demo makes through the board, so they animate like yours. */
-interface BoardActions {
-  play: (cardId: string, suit?: Suit) => void;
-  draw: () => void;
-}
-
 interface BoardProps {
-  demoRef: React.RefObject<BoardActions | null>;
-  /** A demo is playing: the AI uses its fixed random stream. */
-  demoActive: boolean;
-  registry: ViewRegistry;
   game: CrazyEightsState;
   difficulty: Difficulty;
   width: number;
@@ -460,9 +328,6 @@ interface BoardProps {
 }
 
 const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
-  demoRef,
-  demoActive,
-  registry,
   game,
   difficulty,
   width,
@@ -497,7 +362,7 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
     const p = game.turn;
     const id = setTimeout(
       () => {
-        const action = demoActive ? demoAiAction(game, difficulty) : chooseAiAction(game, difficulty);
+        const action = chooseAiAction(game, difficulty);
         if (action.kind === 'play') {
           const card = game.hands[p].find((c) => c.id === action.cardId)!;
           const next = playCard(game, action.cardId, action.suit);
@@ -532,7 +397,7 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
       game.drawsThisTurn > 0 ? 480 : 820
     );
     return () => clearTimeout(id);
-  }, [add, celebrate, demoActive, difficulty, disabled, game, geo, L, names, onCommit, skin.danger]);
+  }, [add, celebrate, difficulty, disabled, game, geo, L, names, onCommit, skin.danger]);
 
   const myTurn = !disabled && game.winner === null && game.turn === 0;
 
@@ -677,15 +542,6 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
     triggerHaptic('light');
     onCommit(pass(game), false);
   };
-
-  // The demo plays through the same paths as a tap (an 8 comes with its suit).
-  useImperativeHandle(demoRef, () => ({
-    play: (cardId: string, suit?: Suit) => {
-      const card = game.hands[0].find((c) => c.id === cardId);
-      if (myTurn && card) doPlay(card, suit);
-    },
-    draw: () => doDraw(),
-  }));
 
   /* ------------------------------- Render ------------------------------- */
 
@@ -837,20 +693,6 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
         )}
       </DropZone>
 
-      {/* Where the piles are, for demo spotlights */}
-      <View
-        ref={registry.tag('c8-draw')}
-        collapsable={false}
-        pointerEvents="none"
-        style={[styles.abs, { left: geo.drawPile.x - cw / 2, top: pileTop, width: cw, height: ch }]}
-      />
-      <View
-        ref={registry.tag('c8-discard')}
-        collapsable={false}
-        pointerEvents="none"
-        style={[styles.abs, { left: geo.discard.x - cw / 2, top: pileTop, width: cw, height: ch }]}
-      />
-
       {/* Your hand */}
       {hand.map((card, i) => {
         const playable = playableIds.has(card.id);
@@ -874,7 +716,6 @@ const CrazyEightsBoard = React.memo(function CrazyEightsBoard({
             onPressIn={myTurn ? onHandPressIn : undefined}
             hidden={hidden}
             snap={drag.landedIds.has(card.id)}
-            register={registry.tag(card.id)}
           />
         );
       })}

@@ -9,9 +9,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { SHADOWS } from '../../theme';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
 import { NonoPuzzle, generateNonogram, isSolved, lineClue, sameClue } from './engine';
-import { clueOf, lineCells, NONO_DEMO_SIZE, nonoDemoDeal, planNonoDemo } from './demo';
 
 /** 0 empty, 1 filled, 2 crossed. */
 type Mark = 0 | 1 | 2;
@@ -32,8 +30,6 @@ interface CellProps {
   skin: ArcadeSkin;
   onPress: (idx: number) => void;
   onLongPress: (idx: number) => void;
-  /** Callback ref for demo spotlights. */
-  register: ReturnType<ViewRegistry['tag']>;
 }
 
 const NonoCell = memo(function NonoCell({
@@ -45,7 +41,6 @@ const NonoCell = memo(function NonoCell({
   skin,
   onPress,
   onLongPress,
-  register,
 }: CellProps) {
   const [fill] = useState(() => new Animated.Value(mark === 1 ? 1 : 0));
   const [cross] = useState(() => new Animated.Value(mark === 2 ? 1 : 0));
@@ -85,7 +80,6 @@ const NonoCell = memo(function NonoCell({
   const radius = Math.max(2, Math.round(inner * 0.18));
   return (
     <Pressable
-      ref={register}
       onPress={() => onPress(idx)}
       onLongPress={() => onLongPress(idx)}
       delayLongPress={320}
@@ -131,7 +125,6 @@ interface BoardProps {
   skin: ArcadeSkin;
   onPress: (idx: number) => void;
   onLongPress: (idx: number) => void;
-  registry: ViewRegistry;
 }
 
 const NonoBoard = memo(function NonoBoard({
@@ -143,7 +136,6 @@ const NonoBoard = memo(function NonoBoard({
   skin,
   onPress,
   onLongPress,
-  registry,
 }: BoardProps) {
   const { size, rowClues, colClues } = puzzle;
   const pad = 6;
@@ -210,7 +202,6 @@ const NonoBoard = memo(function NonoBoard({
         skin={skin}
         onPress={onPress}
         onLongPress={onLongPress}
-        register={registry.tag(`n${i}`)}
       />
     );
   }
@@ -234,8 +225,6 @@ const NonoBoard = memo(function NonoBoard({
 
   return (
     <View
-      ref={registry.tag('board')}
-      collapsable={false}
       style={[
         styles.board,
         {
@@ -251,8 +240,6 @@ const NonoBoard = memo(function NonoBoard({
           {colClues.map((clue, c) => (
             <View
               key={c}
-              ref={registry.tag(`cc${c}`)}
-              collapsable={false}
               style={[
                 styles.colClue,
                 { width: cell },
@@ -272,8 +259,6 @@ const NonoBoard = memo(function NonoBoard({
           {rowClues.map((clue, r) => (
             <View
               key={r}
-              ref={registry.tag(`rc${r}`)}
-              collapsable={false}
               style={[
                 styles.rowClue,
                 { height: cell },
@@ -316,9 +301,7 @@ export default function NonogramScreen() {
   const [won, setWon] = useState(false);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !won && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null && !won, roundKey);
 
   const secondsRef = useRef(seconds);
   const marksRef = useRef(marks);
@@ -400,127 +383,6 @@ export default function NonogramScreen() {
     [apply]
   );
 
-  // "Watch a demo": a fixed 5×5 picture whose first certain lines fill themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    // Not while a finished picture is still celebrating (its result is pending).
-    if (wonRef.current && result === null) return null;
-    const deal = nonoDemoDeal();
-    const plan = planNonoDemo(deal);
-    if (plan.length === 0) return null;
-    const saved = {
-      size,
-      mode,
-      result,
-      puzzle: puzzleRef.current,
-      marks: marksRef.current,
-      won: wonRef.current,
-    };
-    const n = deal.size;
-    const gapsAr = (g: number) => (g === 1 ? 'فراغ واحد' : g === 2 ? 'فراغين' : `${g} فراغات`);
-
-    const moveSteps: DemoStep[] = plan.map((m) => {
-      const clue = clueOf(deal, m.line, m.index);
-      const clueText = clue.join(' ');
-      const lineEn = `${m.line === 'row' ? 'Row' : 'Column'} ${m.index + 1}`;
-      const lineAr = `${m.line === 'row' ? 'الصف' : 'العمود'} ${m.index + 1}`;
-      const ids = [m.line === 'row' ? `rc${m.index}` : `cc${m.index}`, ...lineCells(n, m.line, m.index).map((i) => `n${i}`)];
-      let step: DemoStep;
-      if (m.reason === 'full') {
-        const gaps = clue.length - 1;
-        step =
-          clue.length === 1
-            ? {
-                titleEn: 'Exact fit',
-                titleAr: 'تطابق تام',
-                textEn: `${lineEn} says ${clueText}, the full length of the line, so every cell is filled.`,
-                textAr: `رقم ${lineAr} هو ${clueText}، وهو طول السطر كله، إذن كل خاناته مملوءة.`,
-              }
-            : {
-                titleEn: 'Exact fit',
-                titleAr: 'تطابق تام',
-                textEn: `${lineEn} says ${clueText}. Blocks of ${clue.join(' and ')} plus ${gaps === 1 ? 'one gap' : `${gaps} gaps`} take exactly ${n} cells, so the line is fixed. X marks the gap.`,
-                textAr: `أرقام ${lineAr} هي ${clueText}. الكتل ${clue.join(' و')} مع ${gapsAr(gaps)} تشغل ${n} خانات بالضبط، فالسطر محسوم. علامة X تحدد الفراغ.`,
-              };
-      } else if (m.reason === 'overlap') {
-        const f = m.fills.length;
-        step = {
-          titleEn: 'Overlap trick',
-          titleAr: 'حيلة التداخل',
-          textEn: `${lineEn} says ${clueText} in ${n} cells. Slide ${clue.length > 1 ? 'the blocks' : 'the block'} fully left or fully right: these ${f} cells are covered either way.`,
-          textAr: `رقم ${lineAr} هو ${clueText} من ${n} خانات. حرّك ${clue.length > 1 ? 'الكتل' : 'الكتلة'} إلى أقصى اليسار أو اليمين: هذه الخانات الـ${f} مغطاة في الحالتين.`,
-        };
-      } else {
-        const one = m.crosses.length === 1;
-        step = {
-          titleEn: 'Cross the rest',
-          titleAr: 'ضع X للباقي',
-          textEn: `${lineEn} already has its ${clueText} filled in, so ${one ? 'the last cell must stay empty. Mark it' : `the other ${m.crosses.length} cells must stay empty. Mark them`} with X to keep track.`,
-          textAr: `اكتمل ${clueText} في ${lineAr}، لذا ${one ? 'تبقى الخانة الأخيرة فارغة. ضع عليها' : `تبقى الخانات الـ${m.crosses.length} الأخرى فارغة. ضع عليها`} علامة X لتتذكر.`,
-        };
-      }
-      return {
-        ...step,
-        focus: () => registry.union(ids),
-        run: () => {
-          if (puzzleRef.current !== deal) return;
-          for (const i of m.fills) if (marksRef.current[i] === 0) apply(i, 'fill');
-          for (const i of m.crosses) if (marksRef.current[i] === 0) apply(i, 'cross');
-        },
-        afterMs: 1300,
-      };
-    });
-
-    const show = (p: NonoPuzzle, marks: Mark[], won: boolean) => {
-      puzzleRef.current = p;
-      marksRef.current = marks;
-      wonRef.current = won;
-      setPuzzle(p);
-      setMarks(marks);
-      setWon(won);
-    };
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setSize(NONO_DEMO_SIZE);
-        setMode('fill');
-        setResult(null);
-        show(deal, new Array<Mark>(n * n).fill(0), false);
-      },
-      teardown: () => {
-        setSize(saved.size);
-        setMode(saved.mode);
-        setResult(saved.result);
-        show(saved.puzzle, saved.marks, saved.won);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Fill cells to reveal a picture. The numbers by each row and column list its blocks of filled cells, in order, with gaps between.',
-          textAr: 'املأ الخانات لتظهر صورة. الأرقام بجانب كل صف وعمود تبيّن كتل الخانات المملوءة فيه بالترتيب، وبينها فراغات.',
-          focus: () => registry.rect('board'),
-          readMs: 4400,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Fill or cross',
-          titleAr: 'تعبئة أو X',
-          textEn: 'Use Fill to shade cells and Cross to mark cells you know are empty. A long-press on a cell does the other one.',
-          textAr: 'استخدم تعبئة لتلوين الخانات، وعلامة X لتحديد الخانات الفارغة المؤكدة. الضغط المطوّل على خانة ينفّذ الإجراء الآخر.',
-          focus: () => registry.rect('modes'),
-        },
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Start with the biggest clues, then use crosses to see where blocks cannot fit. Every line you finish helps the lines crossing it.',
-          textAr: 'ابدأ بأكبر الأرقام، ثم استخدم علامات X لترى أين لا تتسع الكتل. كل سطر تكمله يساعد السطور التي تتقاطع معه.',
-        },
-      ],
-    };
-  }, [apply, mode, registry, result, size]);
-
   const filledCount = marks.filter((m) => m === 1).length;
   const target = puzzle.solution.filter(Boolean).length;
   const rowStyle = [styles.btnRow, isRTL && styles.rowReverse];
@@ -528,7 +390,6 @@ export default function NonogramScreen() {
   return (
     <ArcadeShell
       game="nonogram"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -552,7 +413,7 @@ export default function NonogramScreen() {
               />
             ))}
           </View>
-          <View style={rowStyle} ref={registry.tag('modes')} collapsable={false}>
+          <View style={rowStyle}>
             <ArcadeButton
               skin={skin}
               icon="square"
@@ -591,7 +452,6 @@ export default function NonogramScreen() {
             skin={skin}
             onPress={onPress}
             onLongPress={onLongPress}
-            registry={registry}
           />
         );
       }}

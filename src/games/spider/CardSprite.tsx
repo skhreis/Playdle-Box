@@ -35,8 +35,6 @@ interface CardSpriteProps {
   hidden?: boolean;
   /** Just dropped here by a drag: jump to (x, y) instead of sliding. */
   snap?: boolean;
-  /** Callback ref on the card view (demo spotlights find cards with it). */
-  register?: (el: ViewHandle | null) => void;
 }
 
 export const CardSprite = React.memo(function CardSprite({
@@ -57,7 +55,6 @@ export const CardSprite = React.memo(function CardSprite({
   onPressIn,
   hidden = false,
   snap = false,
-  register,
 }: CardSpriteProps) {
   const [pos] = useState(() => new Animated.ValueXY({ x: originX, y: originY }));
   const [flip] = useState(() => new Animated.Value(1));
@@ -101,7 +98,6 @@ export const CardSprite = React.memo(function CardSprite({
 
   return (
     <Animated.View
-      ref={register}
       style={[
         styles.sprite,
         { zIndex: z, transform: [{ translateX }, { translateY: pos.y }, { scaleX }] },

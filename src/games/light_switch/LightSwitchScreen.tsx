@@ -9,10 +9,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { SHADOWS } from '../../theme';
-import { LightPuzzle, affected, allOff, generateLights, toggleAt } from './engine';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { Rect, ViewHandle } from '../../components/CardDrag';
-import { lightsDemoPuzzle, planLightsDemo } from './demo';
+import { LightPuzzle, allOff, generateLights, toggleAt } from './engine';
 
 const SIZES = [4, 5, 6] as const;
 
@@ -119,27 +116,9 @@ const LightCell = memo(function LightCell({ idx, size, on, skin, onPress }: Cell
   );
 });
 
-/** Window rectangle around some cells of the grid tagged 'grid'. */
-async function cellsRect(registry: ViewRegistry, cells: number[], size: number): Promise<Rect | null> {
-  const g = await registry.rect('grid');
-  if (!g) return null;
-  const s = g.width / size;
-  const rows = cells.map((i) => Math.floor(i / size));
-  const cols = cells.map((i) => i % size);
-  const r0 = Math.min(...rows);
-  const c0 = Math.min(...cols);
-  return {
-    x: g.x + c0 * s,
-    y: g.y + r0 * s,
-    width: (Math.max(...cols) - c0 + 1) * s,
-    height: (Math.max(...rows) - r0 + 1) * s,
-  };
-}
-
 /* ---------------------------------- Board ---------------------------------- */
 
 interface BoardProps {
-  register: (el: ViewHandle | null) => void;
   lights: boolean[];
   size: number;
   width: number;
@@ -148,7 +127,7 @@ interface BoardProps {
   onPress: (idx: number) => void;
 }
 
-const LightBoard = memo(function LightBoard({ register, lights, size, width, height, skin, onPress }: BoardProps) {
+const LightBoard = memo(function LightBoard({ lights, size, width, height, skin, onPress }: BoardProps) {
   const pad = 10;
   const cell = Math.max(30, Math.min(96, Math.floor((Math.min(width, height) - pad * 2) / size)));
   return (
@@ -162,7 +141,7 @@ const LightBoard = memo(function LightBoard({ register, lights, size, width, hei
         },
       ]}
     >
-      <View ref={register} collapsable={false} style={[styles.grid, { width: cell * size }]}>
+      <View style={[styles.grid, { width: cell * size }]}>
         {lights.map((on, i) => (
           <LightCell key={i} idx={i} size={cell} on={on} skin={skin} onPress={onPress} />
         ))}
@@ -185,9 +164,7 @@ export default function LightSwitchScreen() {
   const [solved, setSolved] = useState(false);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !solved && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null && !solved, roundKey);
 
   const state = useRef({ lights, moves, solved, puzzle, seconds });
   useEffect(() => {
@@ -250,88 +227,12 @@ export default function LightSwitchScreen() {
     [L, triggerHaptic]
   );
 
-  // "Watch a demo": a fixed 4x4 puzzle (par 4). Three taps of a shortest
-  // solution play by themselves; the last one is left to the player.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const p = lightsDemoPuzzle();
-    const taps = planLightsDemo(p);
-    if (taps.length === 0) return null;
-    const saved = { ...state.current, result };
-    const captions = [
-      {
-        titleEn: 'Tap a light',
-        titleAr: 'المس ضوءاً',
-        textEn: 'A tap flips that light and its four neighbours: above, below, left and right. Lit ones go dark, dark ones light up.',
-        textAr: 'اللمسة تقلب الضوء مع جيرانه الأربعة: فوقه وتحته ويمينه ويساره. المضاء ينطفئ والمطفأ يضيء.',
-      },
-      {
-        titleEn: 'Plan each tap',
-        titleAr: 'خطّط لكل لمسة',
-        textEn: 'Pick taps that turn off more lights than they turn on. Watch the whole plus shape, not only the centre.',
-        textAr: 'اختر لمسات تطفئ أضواء أكثر مما تضيء. راقب شكل الصليب كله، لا الوسط فقط.',
-      },
-      {
-        titleEn: 'Aim for par',
-        titleAr: 'استهدف المعدل',
-        textEn: `Par is the fewest taps that solve the board. This one has par ${p.par}, so finishing in ${p.par} taps is perfect.`,
-        textAr: `المعدل هو أقل عدد من اللمسات يحلّ اللوحة. معدل هذه اللوحة ${p.par}، فإنهاؤها في ${p.par} لمسات أداء مثالي.`,
-      },
-    ];
-    const moveSteps: DemoStep[] = taps.map((idx, i) => ({
-      ...captions[Math.min(i, captions.length - 1)],
-      focus: () => cellsRect(registry, affected(p.size, idx), p.size),
-      run: () => {
-        if (state.current.puzzle === p && !state.current.solved) onPress(idx);
-      },
-    }));
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        state.current = { ...state.current, lights: p.lights, moves: 0, solved: false, puzzle: p };
-        setPuzzle(p);
-        setLights(p.lights);
-        setMoves(0);
-        setSolved(false);
-        setResult(null);
-      },
-      teardown: () => {
-        state.current = { ...state.current, lights: saved.lights, moves: saved.moves, solved: saved.solved, puzzle: saved.puzzle };
-        setPuzzle(saved.puzzle);
-        setLights(saved.lights);
-        setMoves(saved.moves);
-        setSolved(saved.solved);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Turn every light off to win. Try to do it in as few taps as the par shows.',
-          textAr: 'أطفئ كل الأضواء لتفوز. وحاول أن تنجح بعدد لمسات لا يتجاوز المعدل.',
-          focus: () => registry.rect('grid'),
-          readMs: 3200,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'One tap is left here. Tapping the same light twice cancels out, so no light ever needs more than one tap.',
-          textAr: 'بقيت لمسة واحدة هنا. لمس الضوء نفسه مرتين يلغي أثره، فلا يحتاج أي ضوء أكثر من لمسة.',
-          focus: () => registry.rect('grid'),
-        },
-      ],
-    };
-  }, [onPress, registry, result]);
-
   const litCount = lights.filter(Boolean).length;
   const rowStyle = [styles.row, isRTL && styles.rowReverse];
 
   return (
     <ArcadeShell
       game="light_switch"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -370,8 +271,7 @@ export default function LightSwitchScreen() {
         celebrateRef.current = celebrate;
         return (
           <LightBoard
-            key={`${roundKey}-${demoActive ? 'demo' : 'game'}`}
-            register={registry.tag('grid')}
+            key={roundKey}
             lights={lights}
             size={puzzle.size}
             width={width}

@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   Animated,
   GestureResponderEvent,
@@ -25,10 +25,8 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
-import { DemoScript, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import { randomTheme, WORD_THEMES, WordTheme } from '../words/themes';
-import { useLatest, useStableCallback } from '../words/useLatest';
-import { planWordSearchDemo, wordSearchDemoDeal } from './demo';
+import { randomTheme, WordTheme } from '../words/themes';
+import { useStableCallback } from '../words/useLatest';
 import {
   Cell,
   createSearchRound,
@@ -94,15 +92,6 @@ class LineDrag {
     onMiss: () => void;
   }) {
     Object.assign(this, cfg);
-  }
-
-  /** Demo: show a selection from a to b, then submit it like a released drag. */
-  demoSelect(a: Cell, b: Cell, valid: () => boolean) {
-    this.onChange({ a, b });
-    setTimeout(() => {
-      this.onChange(null);
-      if (valid()) this.onSelect(lineCells(a, b, this.size), this.celebrate);
-    }, 450);
   }
 
   private toCell(x: number, y: number): Cell {
@@ -252,9 +241,6 @@ interface BoardProps {
   locked: boolean;
   celebrate: (label: string) => void;
   onSelect: SelectFn;
-  registry: ViewRegistry;
-  /** Hands the board's drag to the screen (for the demo). */
-  bindDrag: (drag: LineDrag) => void;
 }
 
 const SearchBoard = memo(function SearchBoard({
@@ -266,8 +252,6 @@ const SearchBoard = memo(function SearchBoard({
   locked,
   celebrate,
   onSelect,
-  registry,
-  bindDrag,
 }: BoardProps) {
   const size = round.size;
   const pad = 8;
@@ -298,8 +282,7 @@ const SearchBoard = memo(function SearchBoard({
         ]).start();
       },
     });
-    bindDrag(drag);
-  }, [drag, cell, size, locked, onSelect, celebrate, shake, bindDrag]);
+  }, [drag, cell, size, locked, onSelect, celebrate, shake]);
 
   const selCells = sel ? lineCells(sel.a, sel.b, size) : null;
 
@@ -319,7 +302,7 @@ const SearchBoard = memo(function SearchBoard({
         },
       ]}
     >
-      <View ref={registry.tag('grid')} collapsable={false} style={{ width: px, height: px }}>
+      <View style={{ width: px, height: px }}>
         {found.map((f) => (
           <FoundBand key={f.word} found={f} cell={cell} px={px} />
         ))}
@@ -349,19 +332,14 @@ const WordList = memo(function WordList({
   words,
   found,
   skin,
-  registry,
 }: {
   words: string[];
   found: FoundWord[];
   skin: ArcadeSkin;
-  registry: ViewRegistry;
 }) {
   const colorOf = new Map(found.map((f) => [f.word, f.color]));
   return (
-    <View
-      ref={registry.tag('words')}
-      collapsable={false}
-      style={[styles.wordList,{ backgroundColor: skin.surface, borderColor: skin.border }]}>
+    <View style={[styles.wordList, { backgroundColor: skin.surface, borderColor: skin.border }]}>
       {words.map((w) => {
         const color = colorOf.get(w);
         return (
@@ -407,15 +385,8 @@ export default function WordSearchScreen() {
   const [found, setFound] = useState<FoundWord[]>([]);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const seconds = useGameTimer(result === null, roundKey);
   const colors = useMemo(() => bandColors(skin), [skin]);
-  const registry = useViewRegistry();
-  const latestRound = useLatest(round);
-  const boardDrag = useRef<LineDrag | null>(null);
-  const bindDrag = useCallback((d: LineDrag) => {
-    boardDrag.current = d;
-  }, []);
 
   const startRound = (nextSize: GridSize, nextDiff: SearchDifficulty) => {
     const t = randomTheme(theme.id);
@@ -470,95 +441,9 @@ export default function WordSearchScreen() {
 
   const themeName = language === 'ar' ? theme.nameAr : theme.nameEn;
 
-  // "Watch a demo": a fixed easy grid whose first words are found by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = wordSearchDemoDeal();
-    const plan = planWordSearchDemo(deal);
-    if (plan.length === 0) return null;
-    const demoTheme = WORD_THEMES.find((t) => t.id === deal.themeId) ?? theme;
-    const saved = { theme, round, found, result };
-
-    // Spotlight a run of cells, measured from the grid's own layout.
-    const cellsRect = async (cells: Cell[]) => {
-      const g = await registry.rect('grid');
-      if (!g) return null;
-      const cell = g.width / deal.size;
-      const r0 = Math.min(...cells.map((c) => c.r));
-      const c0 = Math.min(...cells.map((c) => c.c));
-      const r1 = Math.max(...cells.map((c) => c.r));
-      const c1 = Math.max(...cells.map((c) => c.c));
-      return { x: g.x + c0 * cell, y: g.y + r0 * cell, width: (c1 - c0 + 1) * cell, height: (r1 - r0 + 1) * cell };
-    };
-
-    const moveSteps = plan.map((m, i) => {
-      const across = m.a.r === m.b.r;
-      const first = m.word[0];
-      const last = m.word[m.word.length - 1];
-      return {
-        titleEn: across ? 'Drag across a word' : 'Words run down too',
-        titleAr: across ? 'اسحب عبر كلمة' : 'الكلمات تنزل أيضاً',
-        textEn: across
-          ? `Drag from the ${first} to the ${last} to circle ${m.word}. Long words are the easiest to spot first.`
-          : `Drag down from the ${first} to the ${last} for ${m.word}. It gets crossed off the list.`,
-        textAr: across
-          ? `اسحب من ${first} إلى ${last} لتحديد ${m.word}. الكلمات الطويلة أسهل في الرصد أولاً.`
-          : `اسحب للأسفل من ${first} إلى ${last} لتحديد ${m.word}. وتُشطب من القائمة.`,
-        focus: () => cellsRect(m.cells),
-        run: () => {
-          const d = boardDrag.current;
-          if (!d || latestRound.current !== deal) return;
-          d.demoSelect(m.a, m.b, () => latestRound.current === deal);
-        },
-        afterMs: i === plan.length - 1 ? 1400 : 1200,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setTheme(demoTheme);
-        setRound(deal);
-        setFound([]);
-        setResult(null);
-      },
-      teardown: () => {
-        setTheme(saved.theme);
-        setRound(saved.round);
-        setFound(saved.found);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Find every word from the list hidden in the grid. Here words run across or down; harder levels add diagonals.',
-          textAr: 'اعثر على كل كلمات القائمة المخفية في الشبكة. هنا تسير الكلمات أفقياً أو عمودياً، والمستويات الأصعب تضيف الأقطار.',
-          focus: () => registry.rect('grid'),
-          readMs: 4000,
-        },
-        {
-          titleEn: 'The word list',
-          titleAr: 'قائمة الكلمات',
-          textEn: 'These are the words to find. Each word you find is crossed off here.',
-          textAr: 'هذه هي الكلمات المطلوبة. كل كلمة تجدها تُشطب من هنا.',
-          focus: () => registry.rect('words'),
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Pick a word, find its rarest letter, like K or Z, then check the lines around it. Good luck!',
-          textAr: 'اختر كلمة وابحث عن أندر حروفها مثل K أو Z، ثم افحص الخطوط من حوله. بالتوفيق!',
-        },
-      ],
-    };
-  }, [found, latestRound, registry, result, round, theme]);
-
   return (
     <ArcadeShell
       game="word_search"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -611,7 +496,7 @@ export default function WordSearchScreen() {
               />
             ))}
           </View>
-          <WordList words={words} found={found} skin={skin} registry={registry} />
+          <WordList words={words} found={found} skin={skin} />
         </>
       }
     >
@@ -634,8 +519,6 @@ export default function WordSearchScreen() {
             locked={result !== null}
             celebrate={celebrate}
             onSelect={onSelect}
-            registry={registry}
-            bindDrag={bindDrag}
           />
         </View>
       )}

@@ -4,8 +4,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { ArcadeButton, ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
 import { DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import { CardData, rankLabel, SUIT_SYMBOLS } from '../../components/cards';
 import { PlayingCard } from '../../components/PlayingCard';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { useArcadeSkin } from '../../hooks/useArcadeSkin';
@@ -14,7 +12,6 @@ import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import { RADIUS } from '../../theme';
 import { FlightLayer, Flight, nextFlightKey, Point, TouchCard, useFlights } from './CardFx';
-import { applyPyramidDemoMove, planPyramidDemo, pyramidDemoDeal } from './demo';
 import {
   canDraw,
   canRecycle,
@@ -41,17 +38,6 @@ import {
 
 type Text2 = (en: string, ar: string) => string;
 
-/** What the board lets the demo do through its normal move path. */
-interface BoardApi {
-  pair: (a: Source, b: Source) => void;
-  king: (src: Source) => void;
-  draw: () => void;
-}
-
-const cardName = (c: CardData) => `${rankLabel(c.rank)}${SUIT_SYMBOLS[c.suit]}`;
-const cardTag = (src: Source, game: PyramidState) =>
-  src.kind === 'waste' ? 'waste' : (game.pyramid[src.index]?.id ?? '');
-
 function scoreOf(state: PyramidState, won: boolean, seconds: number): number {
   return state.removed * 5 + (won ? 150 + Math.max(0, 300 - seconds) : 0);
 }
@@ -68,18 +54,7 @@ export default function PyramidScreen() {
   );
   const [game, setGame] = useState<PyramidState>(() => createPyramidGame('normal'));
   const [dealtFor, setDealtFor] = useState<PyramidDifficulty>('normal');
-  const [selected, setSelected] = useState<Source | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
-  const latestGame = useRef(game);
-  useEffect(() => {
-    latestGame.current = game;
-  }, [game]);
-  const boardApi = useRef<BoardApi | null>(null);
-  const bindBoard = useCallback((api: BoardApi | null) => {
-    boardApi.current = api;
-  }, []);
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   const roundToken = useRef(0);
   useEffect(() => {
@@ -88,7 +63,6 @@ export default function PyramidScreen() {
 
   const newGame = useCallback((d: PyramidDifficulty) => {
     roundToken.current += 1;
-    setSelected(null);
     setGame(createPyramidGame(d));
     setDealtFor(d);
     setResult(null);
@@ -137,115 +111,9 @@ export default function PyramidScreen() {
 
   const left = game.pyramid.filter(Boolean).length;
 
-  // "Watch a demo": a fixed Easy deal whose first moves play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = pyramidDemoDeal();
-    const plan = planPyramidDemo(deal);
-    if (plan.length === 0) return null;
-    const saved = { game: latestGame.current, result, selected };
-
-    let s = deal;
-    const moveSteps: DemoStep[] = [];
-    for (const m of plan) {
-      const before = s;
-      const next = applyPyramidDemoMove(s, m);
-      if (!next) break;
-      s = next;
-      const perform = () => {
-        const api = boardApi.current;
-        if (!api || !applyPyramidDemoMove(latestGame.current, m)) return;
-        if (m.kind === 'pair') api.pair(m.a, m.b);
-        else if (m.kind === 'king') api.king(m.src);
-        else api.draw();
-      };
-      if (m.kind === 'pair') {
-        const a = cardAt(before, m.a)!;
-        const b = cardAt(before, m.b)!;
-        const tags = [cardTag(m.a, before), cardTag(m.b, before)];
-        const waste = m.a.kind === 'waste' ? a : m.b.kind === 'waste' ? b : null;
-        const other = waste === a ? b : a;
-        moveSteps.push(
-          waste
-            ? {
-                titleEn: 'Use the waste',
-                titleAr: 'استخدم الورقة المسحوبة',
-                textEn: `The drawn ${cardName(waste)} pairs with the ${cardName(other)}: ${waste.rank} + ${other.rank} = 13. Drag one onto the other.`,
-                textAr: `الورقة المسحوبة ${cardName(waste)} تكوّن زوجاً مع ${cardName(other)}: ${waste.rank} + ${other.rank} = 13. اسحب إحداهما فوق الأخرى.`,
-                focus: () => registry.union(tags),
-                run: perform,
-              }
-            : {
-                titleEn: 'Make 13',
-                titleAr: 'كوّن 13',
-                textEn: `${cardName(a)} and ${cardName(b)} add up to 13 (${a.rank} + ${b.rank}). Both are uncovered, so tap one, then the other, to remove them.`,
-                textAr: `مجموع ${cardName(a)} و${cardName(b)} هو 13 (${a.rank} + ${b.rank}). كلتاهما مكشوفة، فاضغط إحداهما ثم الأخرى لإزالتهما.`,
-                focus: () => registry.union(tags),
-                run: perform,
-              }
-        );
-      } else if (m.kind === 'king') {
-        const k = cardAt(before, m.src)!;
-        const tag = cardTag(m.src, before);
-        moveSteps.push({
-          titleEn: 'Kings go alone',
-          titleAr: 'الملك يُزال وحده',
-          textEn: `A King counts as 13 by itself. Tap the ${cardName(k)} to remove it with no partner.`,
-          textAr: `الملك يساوي 13 وحده. اضغط ${cardName(k)} لإزالته دون شريك.`,
-          focus: () => registry.rect(tag),
-          run: perform,
-        });
-      } else {
-        moveSteps.push({
-          titleEn: 'Draw a card',
-          titleAr: 'اسحب ورقة',
-          textEn: 'No more pairs? Tap the stock to turn a card face up. You can go through the stock 3 times.',
-          textAr: 'لا توجد أزواج أخرى؟ اضغط الكومة لكشف ورقة. يمكنك المرور على الكومة 3 مرات.',
-          focus: () => registry.union(['stock', 'waste']),
-          run: perform,
-        });
-      }
-    }
-
-    const ids = deal.pyramid.filter((c): c is CardData => !!c).map((c) => c.id);
-    return {
-      setup: () => {
-        roundToken.current += 1;
-        setDemoActive(true);
-        setResult(null);
-        setGame(deal);
-        setSelected(null);
-      },
-      teardown: () => {
-        roundToken.current += 1;
-        setGame(saved.game);
-        setResult(saved.result);
-        setSelected(saved.selected);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Clear all 28 pyramid cards by removing uncovered pairs that add up to 13. You lose when no pair is left and the stock is used up.',
-          textAr: 'أزل أوراق الهرم الـ28 كلها بإزالة أزواج مكشوفة مجموعها 13. تخسر إذا لم يبقَ زوج ونفدت الكومة.',
-          focus: () => registry.union(ids),
-          readMs: 4200,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Work from the bottom up, and before using a card, check whether another card needs it to make 13. Good luck!',
-          textAr: 'ابدأ من الأسفل إلى الأعلى، وقبل استخدام ورقة تأكد أن ورقة أخرى لا تحتاجها لتكوين 13. بالتوفيق!',
-        },
-      ],
-    };
-  }, [registry, result, selected]);
-
   return (
     <ArcadeShell
       game="pyramid"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={() => newGame(difficulty)}
       result={result}
@@ -292,10 +160,6 @@ export default function PyramidScreen() {
           onCommit={commit}
           celebrate={celebrate}
           L={L}
-          registry={registry}
-          onApi={bindBoard}
-          selected={selected}
-          setSelected={setSelected}
         />
       )}
     </ArcadeShell>
@@ -395,11 +259,6 @@ interface BoardProps {
   onCommit: (next: PyramidState) => void;
   celebrate: (label: string, color?: string) => void;
   L: Text2;
-  registry: ViewRegistry;
-  /** Hands the demo the board's move actions (refreshed after every render). */
-  onApi: (api: BoardApi | null) => void;
-  selected: Source | null;
-  setSelected: (s: Source | null) => void;
 }
 
 const PyramidBoard = React.memo(function PyramidBoard({
@@ -411,13 +270,10 @@ const PyramidBoard = React.memo(function PyramidBoard({
   onCommit,
   celebrate,
   L,
-  registry,
-  onApi,
-  selected,
-  setSelected,
 }: BoardProps) {
   const { triggerHaptic } = usePlayer();
   const geo = useMemo(() => computeGeometry(width, height), [width, height]);
+  const [selected, setSelected] = useState<Source | null>(null);
   const { flights, add, finish } = useFlights();
 
   const centerOf = useCallback(
@@ -445,19 +301,16 @@ const PyramidBoard = React.memo(function PyramidBoard({
     onCommit(next);
   };
 
-  const removeNow = (srcs: Source[], next: PyramidState) => {
-    triggerHaptic('medium');
-    popAll(srcs);
-    setSelected(null);
-    afterRemoval(next);
-  };
-
   const tap = (src: Source) => {
     if (disabled || !isAvailable(game, src)) return;
     const card = cardAt(game, src)!;
     if (card.rank === 13) {
       const next = removeKing(game, src);
-      if (next) removeNow([src], next);
+      if (!next) return;
+      triggerHaptic('medium');
+      popAll([src]);
+      setSelected(null);
+      afterRemoval(next);
       return;
     }
     if (!selected) {
@@ -471,7 +324,10 @@ const PyramidBoard = React.memo(function PyramidBoard({
     }
     const next = removePair(game, selected, src);
     if (next) {
-      removeNow([selected, src], next);
+      triggerHaptic('medium');
+      popAll([selected, src]);
+      setSelected(null);
+      afterRemoval(next);
     } else {
       triggerHaptic('light');
       setSelected(src);
@@ -494,22 +350,6 @@ const PyramidBoard = React.memo(function PyramidBoard({
       onCommit(recycle(game));
     }
   };
-
-  // The demo plays its moves through these, so they animate like a player's.
-  useEffect(() => {
-    onApi({
-      pair: (a, b) => {
-        const next = removePair(game, a, b);
-        if (next) removeNow([a, b], next);
-      },
-      king: (src) => {
-        const next = removeKing(game, src);
-        if (next) removeNow([src], next);
-      },
-      draw: tapStock,
-    });
-  });
-  useEffect(() => () => onApi(null), [onApi]);
 
   // Drag a card onto a partner summing to 13: both pop where it landed.
   const drag = useCardDrag<Source, Source>({
@@ -574,8 +414,6 @@ const PyramidBoard = React.memo(function PyramidBoard({
         return (
           <View
             key={card.id}
-            ref={registry.tag(card.id)}
-            collapsable={false}
             style={[styles.abs, { left: c.x - cw / 2, top: c.y - ch / 2, zIndex: slotRowCol(i).row + 1 }]}
           >
             <TouchCard
@@ -594,7 +432,6 @@ const PyramidBoard = React.memo(function PyramidBoard({
 
       {/* Stock */}
       <Pressable
-        ref={registry.tag('stock')}
         onPress={tapStock}
         disabled={disabled}
         accessibilityRole="button"
@@ -634,11 +471,7 @@ const PyramidBoard = React.memo(function PyramidBoard({
       </Pressable>
 
       {/* Waste */}
-      <View
-        ref={registry.tag('waste')}
-        collapsable={false}
-        style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2 }]}
-      >
+      <View style={[styles.abs, { left: geo.waste.x - cw / 2, top: geo.waste.y - ch / 2 }]}>
         {wasteUnder && (
           <View style={styles.abs}>
             <PlayingCard

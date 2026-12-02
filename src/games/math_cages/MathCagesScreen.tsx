@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Line } from 'react-native-svg';
 import {
@@ -14,9 +14,7 @@ import { useLocalText } from '../../hooks/useLocalText';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import { CageOp, cageSatisfied, generateMathCages, MathPuzzle, opSymbol } from './engine';
-import { MATH_DEMO_SIZE, mathDemoDeal, planMathDemo } from './demo';
+import { cageSatisfied, generateMathCages, MathPuzzle, opSymbol } from './engine';
 
 const SIZES = [4, 5, 6] as const;
 
@@ -40,8 +38,6 @@ interface CellProps {
   label: string | null;
   skin: ArcadeSkin;
   onPress: (i: number) => void;
-  /** Callback ref for demo spotlights. */
-  register: ReturnType<ViewRegistry['tag']>;
 }
 
 const Cell = memo(function Cell({
@@ -55,7 +51,6 @@ const Cell = memo(function Cell({
   label,
   skin,
   onPress,
-  register,
 }: CellProps) {
   const [pop] = useState(() => new Animated.Value(1));
   useEffect(() => {
@@ -70,7 +65,6 @@ const Cell = memo(function Cell({
 
   return (
     <Pressable
-      ref={register}
       onPress={() => onPress(index)}
       style={[styles.cell, { width: size, height: size, backgroundColor: bg }]}
     >
@@ -136,7 +130,6 @@ interface BoardProps {
   cell: number;
   skin: ArcadeSkin;
   onSelect: (i: number) => void;
-  registry: ViewRegistry;
 }
 
 const Board = memo(function Board({
@@ -147,7 +140,6 @@ const Board = memo(function Board({
   cell,
   skin,
   onSelect,
-  registry,
 }: BoardProps) {
   const n = puzzle.size;
   const total = cell * n;
@@ -189,8 +181,6 @@ const Board = memo(function Board({
 
   return (
     <View
-      ref={registry.tag('board')}
-      collapsable={false}
       style={[
         styles.board,
         {
@@ -222,7 +212,6 @@ const Board = memo(function Board({
             label={labels[i]}
             skin={skin}
             onPress={onSelect}
-            register={registry.tag(`m${i}`)}
           />
         ))}
       </View>
@@ -278,16 +267,7 @@ export default function MathCagesScreen() {
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const [burst, setBurst] = useState<Burst | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
-
-  // Latest state for the demo (built and run from callbacks, after renders).
-  const latest = useRef({ size, puzzle, board, notes, selected, notesMode, result });
-  const enterRef = useRef<(i: number, digit: number) => void>(() => {});
-  useEffect(() => {
-    latest.current = { size, puzzle, board, notes, selected, notesMode, result };
-  });
+  const seconds = useGameTimer(result === null, roundKey);
 
   const startRound = useCallback((n: number) => {
     setPuzzle(generateMathCages(n));
@@ -310,8 +290,9 @@ export default function MathCagesScreen() {
   const onSelect = useCallback((i: number) => setSelected(i), []);
   const n = puzzle.size;
 
-  const enterAt = (i: number, digit: number) => {
-    if (result) return;
+  const enter = (digit: number) => {
+    if (result || selected === null) return;
+    const i = selected;
     if (notesMode && digit) {
       if (board[i]) return;
       const next = notes.slice();
@@ -371,155 +352,6 @@ export default function MathCagesScreen() {
     }
   };
 
-  const enter = (digit: number) => {
-    if (selected !== null) enterAt(selected, digit);
-  };
-
-  useEffect(() => {
-    enterRef.current = enterAt;
-  });
-
-  // "Watch a demo": a fixed 4×4 puzzle whose first certain cells fill themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = mathDemoDeal();
-    const plan = planMathDemo(deal);
-    if (plan.length === 0) return null;
-    const saved = latest.current;
-    const dn = deal.size;
-    const labelOf = (k: number) => `${deal.cages[k].target}${opSymbol(deal.cages[k].op)}`;
-    const needsEn = (op: CageOp, t: number) =>
-      op === '+'
-        ? `numbers that add up to ${t}`
-        : op === '-'
-          ? `two numbers that differ by ${t}`
-          : op === '*'
-            ? `numbers that multiply to ${t}`
-            : `two numbers where one is ${t} times the other`;
-    const needsAr = (op: CageOp, t: number) =>
-      op === '+'
-        ? `أرقاماً مجموعها ${t}`
-        : op === '-'
-          ? `رقمين الفرق بينهما ${t}`
-          : op === '*'
-            ? `أرقاماً حاصل ضربها ${t}`
-            : `رقمين أحدهما ${t} أضعاف الآخر`;
-
-    const board = new Array<number>(dn * dn).fill(0);
-    const moveSteps: DemoStep[] = plan.map((m) => {
-      const cage = deal.cages[m.cage];
-      const label = labelOf(m.cage);
-      const v = m.value;
-      const r = Math.floor(m.cell / dn);
-      const c = m.cell % dn;
-      let step: DemoStep;
-      if (m.reason === 'given') {
-        step = {
-          titleEn: 'Free number',
-          titleAr: 'رقم مجاني',
-          textEn: `A one-cell cage shows its own answer. This cage says ${v}, so the cell is ${v}.`,
-          textAr: `القفص ذو الخانة الواحدة يعرض جوابه. هذا القفص يقول ${v}، إذن الخانة هي ${v}.`,
-          focus: () => registry.rect(`m${m.cell}`),
-        };
-      } else if (m.reason === 'mixed') {
-        const ex = m.options.filter((d) => d !== v);
-        const inRow = ex.every((d) => Array.from({ length: dn }, (_, x) => board[r * dn + x]).includes(d));
-        const inCol = ex.every((d) => Array.from({ length: dn }, (_, y) => board[y * dn + c]).includes(d));
-        const whereEn = inCol ? `Column ${c + 1}` : inRow ? `Row ${r + 1}` : 'Its row and column';
-        const whereAr = inCol ? `العمود ${c + 1}` : inRow ? `الصف ${r + 1}` : 'صفها وعمودها';
-        step = {
-          titleEn: 'Narrow it down',
-          titleAr: 'ضيّق الاحتمالات',
-          textEn: `The ${label} cage needs ${needsEn(cage.op, cage.target)}, so this cell is ${m.options.join(' or ')}. ${whereEn} already has ${ex.join(' and ')}, so it's ${v}.`,
-          textAr: `قفص ${label} يحتاج ${needsAr(cage.op, cage.target)}، فهذه الخانة ${m.options.join(' أو ')}. ${whereAr} فيه ${ex.join(' و')} بالفعل، إذن هي ${v}.`,
-          focus: () => registry.union(cage.cells.map((x) => `m${x}`)),
-        };
-      } else if (m.reason === 'cage') {
-        const have = cage.cells.filter((x) => x !== m.cell && board[x]).map((x) => board[x]);
-        step = {
-          titleEn: 'Finish the cage',
-          titleAr: 'أكمل القفص',
-          textEn: have.length
-            ? `The ${label} cage needs ${needsEn(cage.op, cage.target)}. With ${have.join(' and ')} already in it, only ${v} works here.`
-            : `The ${label} cage needs ${needsEn(cage.op, cage.target)}. Only ${v} works in this cell.`,
-          textAr: have.length
-            ? `قفص ${label} يحتاج ${needsAr(cage.op, cage.target)}. ومع وجود ${have.join(' و')} فيه، لا يصلح هنا إلا ${v}.`
-            : `قفص ${label} يحتاج ${needsAr(cage.op, cage.target)}. لا يصلح في هذه الخانة إلا ${v}.`,
-          focus: () => registry.union(cage.cells.map((x) => `m${x}`)),
-        };
-      } else {
-        const cells =
-          m.line === 'row'
-            ? Array.from({ length: dn }, (_, x) => r * dn + x)
-            : Array.from({ length: dn }, (_, y) => y * dn + c);
-        step = {
-          titleEn: 'Last in line',
-          titleAr: 'الأخير في السطر',
-          textEn: `${m.line === 'row' ? `Row ${r + 1}` : `Column ${c + 1}`} has one empty cell left, and ${v} is the only number it is missing.`,
-          textAr: `بقيت في ${m.line === 'row' ? `الصف ${r + 1}` : `العمود ${c + 1}`} خانة فارغة واحدة، و${v} هو الرقم الوحيد الناقص.`,
-          focus: () => registry.union(cells.map((x) => `m${x}`)),
-        };
-      }
-      board[m.cell] = v;
-      return {
-        ...step,
-        run: () => {
-          const s = latest.current;
-          if (s.puzzle !== deal || s.board[m.cell] !== 0) return;
-          setSelected(m.cell);
-          enterRef.current(m.cell, v);
-        },
-        afterMs: 1300,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setSize(MATH_DEMO_SIZE);
-        setPuzzle(deal);
-        setBoard(new Array<number>(dn * dn).fill(0));
-        setNotes(new Array<number>(dn * dn).fill(0));
-        setSelected(null);
-        setNotesMode(false);
-        setResult(null);
-      },
-      teardown: () => {
-        setSize(saved.size);
-        setPuzzle(saved.puzzle);
-        setBoard(saved.board);
-        setNotes(saved.notes);
-        setSelected(saved.selected);
-        setNotesMode(saved.notesMode);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: `Fill each row and column with 1 to ${dn}, once each. The numbers in each bold cage must make its target with its sign.`,
-          textAr: `املأ كل صف وعمود بالأرقام من 1 إلى ${dn} دون تكرار. أرقام كل قفص يجب أن تعطي ناتجه بالعملية المكتوبة.`,
-          focus: () => registry.rect('board'),
-          readMs: 4400,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Use notes',
-          titleAr: 'استخدم الملاحظات',
-          textEn: 'Turn on Notes to jot the numbers a cage allows in each cell, then cross them off as rows and columns fill up.',
-          textAr: 'فعّل الملاحظات لتدوين الأرقام التي يسمح بها القفص في كل خانة، ثم احذفها مع امتلاء الصفوف والأعمدة.',
-          focus: () => registry.rect('tools'),
-        },
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Start with one-cell cages and cages with few options, like a big difference or product. Each number you place narrows its row and column.',
-          textAr: 'ابدأ بالأقفاص ذات الخانة الواحدة والأقفاص قليلة الاحتمالات، كفرق كبير أو ناتج ضرب كبير. كل رقم تضعه يضيّق احتمالات صفه وعموده.',
-        },
-      ],
-    };
-  }, [registry]);
-
   const controls = (
     <View style={styles.controls}>
       <View style={styles.row}>
@@ -534,7 +366,7 @@ export default function MathCagesScreen() {
           />
         ))}
       </View>
-      <View style={styles.row} ref={registry.tag('tools')} collapsable={false}>
+      <View style={styles.row}>
         <ArcadeButton
           skin={skin}
           icon="pencil"
@@ -578,7 +410,6 @@ export default function MathCagesScreen() {
   return (
     <ArcadeShell
       game="math_cages"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -606,7 +437,6 @@ export default function MathCagesScreen() {
               cell={cell}
               skin={skin}
               onSelect={onSelect}
-              registry={registry}
             />
           </>
         );

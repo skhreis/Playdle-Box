@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Animated,
   PanResponder,
@@ -24,9 +24,6 @@ import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
 import { canMove, Direction, move, newBoard, spawnTile, Tile, WIN_VALUE } from './engine';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { Rect, ViewHandle } from '../../components/CardDrag';
-import { MERGE_DEMO_SIZE, mergeDemoDeal, mergeDemoSpawn, planMergeDemo } from './demo';
 
 /* --------------------------------- Colours -------------------------------- */
 
@@ -175,31 +172,7 @@ const TileView = memo(function TileView({ tile, cell, gap, skin }: TileViewProps
 
 /* ---------------------------------- Board --------------------------------- */
 
-/** Board gap and cell size, shared by the board and the demo spotlight. */
-function boardGeometry(px: number, n: number) {
-  const gap = Math.max(4, Math.round(px * 0.025));
-  return { gap, cell: (px - gap * (n + 1)) / n };
-}
-
-/** Window rectangle around some cells ([row, col]) of the board tagged 'board'. */
-async function cellsRect(registry: ViewRegistry, cells: [number, number][], n: number): Promise<Rect | null> {
-  const b = await registry.rect('board');
-  if (!b) return null;
-  const { gap, cell } = boardGeometry(b.width, n);
-  const rs = cells.map(([r]) => r);
-  const cs = cells.map(([, c]) => c);
-  const r0 = Math.min(...rs);
-  const c0 = Math.min(...cs);
-  return {
-    x: b.x + gap + c0 * (cell + gap),
-    y: b.y + gap + r0 * (cell + gap),
-    width: (Math.max(...cs) - c0) * (cell + gap) + cell,
-    height: (Math.max(...rs) - r0) * (cell + gap) + cell,
-  };
-}
-
 interface BoardProps {
-  register: (el: ViewHandle | null) => void;
   tiles: Tile[];
   ghosts: Tile[];
   n: number;
@@ -207,8 +180,9 @@ interface BoardProps {
   skin: ArcadeSkin;
 }
 
-const Board = memo(function Board({ register, tiles, ghosts, n, px, skin }: BoardProps) {
-  const { gap, cell } = boardGeometry(px, n);
+const Board = memo(function Board({ tiles, ghosts, n, px, skin }: BoardProps) {
+  const gap = Math.max(4, Math.round(px * 0.025));
+  const cell = (px - gap * (n + 1)) / n;
   // Ghosts first so the merged tile draws above them.
   const all = useMemo(() => {
     const live = new Set(tiles.map((t) => t.id));
@@ -217,8 +191,6 @@ const Board = memo(function Board({ register, tiles, ghosts, n, px, skin }: Boar
 
   return (
     <View
-      ref={register}
-      collapsable={false}
       style={[
         styles.board,
         {
@@ -296,9 +268,7 @@ export default function MergeTilesScreen() {
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
   const [burst, setBurst] = useState<Burst | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null, roundKey);
 
   // The round's result, shown after the last slide has finished animating.
   const [pending, setPending] = useState<ArcadeResult | null>(null);
@@ -326,13 +296,12 @@ export default function MergeTilesScreen() {
     startRound(n);
   };
 
-  /** `demoMove` seeds the new tile, so demo moves are always the same. */
   const doMove = useCallback(
-    (dir: Direction, demoMove?: number) => {
+    (dir: Direction) => {
       if (result || pending) return;
       const res = move(game.tiles, size, dir);
       if (!res.moved) return;
-      const spawn = demoMove === undefined ? spawnTile(res.tiles, size) : mergeDemoSpawn(res.tiles, demoMove);
+      const spawn = spawnTile(res.tiles, size);
       const tiles = spawn ? [...res.tiles, spawn] : res.tiles;
       const moveId = game.moveId + 1;
       const score = game.score + res.gained;
@@ -382,108 +351,6 @@ export default function MergeTilesScreen() {
     },
     [L, game, pending, result, seconds, size, triggerHaptic]
   );
-
-  // Latest state and move handler for the demo, which acts long after render.
-  const latest = useRef({ game, size, result, pending, doMove });
-  useEffect(() => {
-    latest.current = { game, size, result, pending, doMove };
-  });
-
-  // "Watch a demo": a fixed 4x4 start (with seeded new tiles): a slide, a
-  // merge, then a move that keeps the big tile in its corner.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const start = mergeDemoDeal();
-    const plan = planMergeDemo(start);
-    if (plan.length === 0) return null;
-    const saved = { ...latest.current };
-    const n = MERGE_DEMO_SIZE;
-    const dirEn: Record<Direction, string> = { up: 'up', down: 'down', left: 'left', right: 'right' };
-    const dirAr: Record<Direction, string> = { up: 'للأعلى', down: 'للأسفل', left: 'لليسار', right: 'لليمين' };
-    const all = (ts: Tile[]): [number, number][] => ts.map((t) => [t.r, t.c]);
-
-    let tiles = start;
-    const moveSteps: DemoStep[] = plan.map((m, i) => {
-      const before = tiles;
-      const res = move(before, n, m.dir);
-      const spawn = mergeDemoSpawn(res.tiles, i);
-      tiles = spawn ? [...res.tiles, spawn] : res.tiles;
-      const after = res.tiles;
-      const run = () => latest.current.doMove(m.dir, i);
-      if (m.merges.length) {
-        const v = m.merges[0];
-        const merged = res.ghosts.map((g) => before.find((t) => t.id === g.id)).filter((t): t is Tile => !!t);
-        const target = after.filter((t) => t.kind === 'merge');
-        return {
-          titleEn: 'Equal tiles merge',
-          titleAr: 'المربعات المتساوية تندمج',
-          textEn: `Swipe ${dirEn[m.dir]}: the two ${v / 2}s meet and merge into a ${v}. Every merge adds its value to your score.`,
-          textAr: `اسحب ${dirAr[m.dir]}: يلتقي المربعان ${v / 2} ويندمجان في ${v}. كل دمج يضيف قيمته إلى نقاطك.`,
-          focus: () => cellsRect(registry, [...all(merged), ...all(target)], n),
-          run,
-        };
-      }
-      if (i === 0) {
-        return {
-          titleEn: `Swipe ${dirEn[m.dir]}`,
-          titleAr: `اسحب ${dirAr[m.dir]}`,
-          textEn: 'Swipe or tap an arrow and every tile slides as far as it can. A new tile appears after each move.',
-          textAr: 'اسحب أو المس سهماً فتنزلق كل المربعات إلى أبعد ما يمكن. ويظهر مربع جديد بعد كل حركة.',
-          focus: () => registry.rect('board'),
-          run,
-        };
-      }
-      const top = Math.max(...after.map((t) => t.value));
-      return {
-        titleEn: 'Keep the corner',
-        titleAr: 'حافظ على الزاوية',
-        textEn: `Swipe ${dirEn[m.dir]} so the ${top} stays in the bottom corner. Build the other tiles toward your biggest one.`,
-        textAr: `اسحب ${dirAr[m.dir]} ليبقى ${top} في الزاوية السفلية. ابنِ بقية المربعات باتجاه أكبر مربع لديك.`,
-        focus: () => cellsRect(registry, [[n - 1, 0]], n),
-        run,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setSize(n);
-        setGame({ tiles: start, ghosts: [], score: 0, moves: 0, moveId: 0 });
-        setPending(null);
-        setResult(null);
-      },
-      teardown: () => {
-        setSize(saved.size);
-        setGame(saved.game);
-        setPending(saved.pending);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: `Merge equal tiles until you make ${WIN_VALUE}. The round ends when the board is full and nothing can merge.`,
-          textAr: `ادمج المربعات المتساوية حتى تصنع ${WIN_VALUE}. تنتهي الجولة حين تمتلئ اللوحة ولا يمكن دمج شيء.`,
-          focus: () => registry.rect('board'),
-          readMs: 3600,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Arrow buttons',
-          titleAr: 'أزرار الأسهم',
-          textEn: 'Prefer the arrows to swiping? They move the tiles the same way.',
-          textAr: 'تفضّل الأزرار على السحب؟ الأسهم تحرك المربعات بالطريقة نفسها.',
-          focus: () => registry.rect('arrows'),
-        },
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Stick to two or three directions so the big tile never leaves its corner. Swipe the fourth way only when stuck.',
-          textAr: 'التزم باتجاهين أو ثلاثة كي لا يغادر المربع الكبير زاويته. ولا تسحب في الاتجاه الرابع إلا عند الضرورة.',
-        },
-      ],
-    };
-  }, [registry]);
 
   const pan = useMemo(
     () =>
@@ -537,7 +404,7 @@ export default function MergeTilesScreen() {
         ))}
       </View>
       {landscape ? (
-        <View ref={registry.tag('arrows')} collapsable={false} style={styles.cross}>
+        <View style={styles.cross}>
           {arrow('up', 'arrow-up', L('Up', 'أعلى'))}
           <View style={styles.row}>
             {arrow('left', 'arrow-back', L('Left', 'يسار'))}
@@ -546,7 +413,7 @@ export default function MergeTilesScreen() {
           </View>
         </View>
       ) : (
-        <View ref={registry.tag('arrows')} collapsable={false} style={styles.row}>
+        <View style={styles.row}>
           {arrow('left', 'arrow-back', L('Left', 'يسار'))}
           {arrow('up', 'arrow-up', L('Up', 'أعلى'))}
           {arrow('down', 'arrow-down', L('Down', 'أسفل'))}
@@ -559,7 +426,6 @@ export default function MergeTilesScreen() {
   return (
     <ArcadeShell
       game="merge_tiles"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -583,7 +449,7 @@ export default function MergeTilesScreen() {
         return (
           <View {...pan.panHandlers} style={styles.swipeArea}>
             <Celebrator burst={burst} celebrate={celebrate} />
-            <Board register={registry.tag('board')} tiles={game.tiles} ghosts={game.ghosts} n={size} px={px} skin={skin} />
+            <Board tiles={game.tiles} ghosts={game.ghosts} n={size} px={px} skin={skin} />
           </View>
         );
       }}

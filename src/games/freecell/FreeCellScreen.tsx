@@ -3,8 +3,6 @@ import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { ArcadeResult, ArcadeShell, HudChip, useGameTimer } from '../../components/ArcadeShell';
 import { CardDrag, DragArena, DropZone, useCardDrag, ViewRef } from '../../components/CardDrag';
 import { formatTime } from '../../components/GameHeader';
-import { DemoScript, DemoStep, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import { rankLabel } from '../../components/cards';
 import { CardData, PlayingCard, SUIT_SYMBOLS } from '../../components/PlayingCard';
 import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
@@ -29,9 +27,6 @@ import {
   SUIT_ORDER,
   Target,
 } from './engine';
-import { freeCellDemoDeal, planFreeCellDemo } from './demo';
-
-const cardName = (c: CardData) => `${rankLabel(c.rank)}${SUIT_SYMBOLS[c.suit]}`;
 
 type Location =
   | { kind: 'tableau'; col: number; index: number }
@@ -122,7 +117,6 @@ interface BoardProps {
   onCellPress: (idx: number) => void;
   onFoundationPress: () => void;
   drag: CardDrag<Source, DropTarget>;
-  registry: ViewRegistry;
 }
 
 const COL_TARGETS: DropTarget[] = Array.from({ length: COLUMN_COUNT }, (_, col) => ({
@@ -151,7 +145,6 @@ const FreeCellBoard = React.memo(function FreeCellBoard({
   onCellPress,
   onFoundationPress,
   drag,
-  registry,
 }: BoardProps) {
   const lay = useMemo(() => freeCellLayout(width, height), [width, height]);
   const { m } = lay;
@@ -289,20 +282,8 @@ const FreeCellBoard = React.memo(function FreeCellBoard({
           skin={skin}
           onPress={onCardPress}
           onPressIn={onCardPressIn}
-          register={registry.tag(s.card.id)}
           hidden={drag.draggingIds.has(s.card.id)}
           snap={drag.landedIds.has(s.card.id)}
-        />
-      ))}
-
-      {/* Invisible markers so the demo can spotlight free cells and home piles */}
-      {Array.from({ length: CELL_COUNT + SUIT_ORDER.length }, (_, k) => (
-        <View
-          key={`mark${k}`}
-          ref={registry.tag(k < CELL_COUNT ? `cell${k}` : `found${k - CELL_COUNT}`)}
-          collapsable={false}
-          pointerEvents="none"
-          style={[styles.abs, { left: lay.colX(k), top: 0, width: m.width, height: m.height }]}
         />
       ))}
 
@@ -367,9 +348,7 @@ export default function FreeCellScreen() {
   const { triggerHaptic } = usePlayer();
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
-  const registry = useViewRegistry();
+  const seconds = useGameTimer(result === null, roundKey);
   const secondsRef = useRef(0);
   useEffect(() => {
     secondsRef.current = seconds;
@@ -380,10 +359,6 @@ export default function FreeCellScreen() {
   const [lastMoved, setLastMoved] = useState<string[]>([]);
   const [shakeIds, setShakeIds] = useState<string[]>([]);
   const [shake] = useState(() => new Animated.Value(0));
-  const latestGame = useRef(game);
-  useEffect(() => {
-    latestGame.current = game;
-  }, [game]);
 
   const newGame = useCallback(() => {
     setGame(createFreeCellGame());
@@ -403,9 +378,8 @@ export default function FreeCellScreen() {
     [shake, triggerHaptic]
   );
 
-  /** Play a move on state `game` (the current one, or the latest for the demo). */
-  const moveFrom = useCallback(
-    (game: FreeCellState, src: Source, target: Target) => {
+  const tryMove = useCallback(
+    (src: Source, target: Target) => {
       const ids = selectedCards(game, src).map((c) => c.id);
       setSelection(null);
       if (!canMove(game, src, target)) {
@@ -440,11 +414,7 @@ export default function FreeCellScreen() {
         });
       }
     },
-    [L, shakeCards, triggerHaptic]
-  );
-  const tryMove = useCallback(
-    (src: Source, target: Target) => moveFrom(game, src, target),
-    [game, moveFrom]
+    [L, game, shakeCards, triggerHaptic]
   );
 
   const drag = useCardDrag<Source, DropTarget>({
@@ -536,110 +506,9 @@ export default function FreeCellScreen() {
     tryMove(selection, { kind: 'foundation' });
   }, [result, selection, tryMove]);
 
-  // "Watch a demo": a fixed deal whose first moves play by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = freeCellDemoDeal();
-    const plan = planFreeCellDemo(deal);
-    if (plan.length === 0) return null;
-    const saved = { game: latestGame.current, selection, lastMoved, result };
-
-    let s = deal;
-    const moveSteps: DemoStep[] = plan.map((m) => {
-      const moving = cardsFrom(s, m.src);
-      const lead = moving[0];
-      const ids = moving.map((c) => c.id);
-      const after = applyMove(s, m.src, m.to);
-      let step: Omit<DemoStep, 'run'>;
-      if (m.to.kind === 'cell') {
-        const cell = `cell${m.to.idx}`;
-        const col = m.src.kind === 'tableau' ? after.columns[m.src.col] : [];
-        const freed = col[col.length - 1];
-        step = {
-          titleEn: 'Use a free cell',
-          titleAr: 'استخدم خلية حرة',
-          textEn:
-            `Park the ${cardName(lead)} in a free cell. Each cell holds one card` +
-            (freed ? `, and this uncovers the ${cardName(freed)}.` : '.'),
-          textAr:
-            `ضع ${cardName(lead)} مؤقتاً في خلية حرة. تتسع كل خلية لورقة واحدة` +
-            (freed ? `، وهكذا تنكشف ${cardName(freed)}.` : '.'),
-          focus: () => registry.union([...ids, cell]),
-        };
-      } else if (m.to.kind === 'foundation') {
-        const home = `found${SUIT_ORDER.indexOf(lead.suit)}`;
-        step = {
-          titleEn: 'Send it home',
-          titleAr: 'أرسلها إلى المؤسسة',
-          textEn:
-            lead.rank === 1
-              ? `The ${cardName(lead)} starts its home pile. Build each pile up in one suit, from Ace to King.`
-              : `The ${cardName(lead)} goes home on its suit's pile, one rank up.`,
-          textAr:
-            lead.rank === 1
-              ? `تبدأ ${cardName(lead)} كومة المؤسسة. ابنِ كل كومة من نوع واحد تصاعدياً من الآس إلى الملك.`
-              : `تنتقل ${cardName(lead)} إلى كومة نوعها في المؤسسة، أعلى برتبة واحدة.`,
-          focus: () => registry.union([...ids, home]),
-        };
-      } else {
-        const dst = s.columns[m.to.col];
-        const onto = dst[dst.length - 1];
-        step = {
-          titleEn: 'Build down',
-          titleAr: 'رتّب تنازلياً',
-          textEn: `Put the ${cardName(lead)} on the ${cardName(onto)}: one rank lower and the other colour. That is how columns are built.`,
-          textAr: `ضع ${cardName(lead)} على ${cardName(onto)}: أقل برتبة واحدة ومن اللون الآخر. هكذا تُبنى الأعمدة.`,
-          focus: () => registry.union([...ids, onto.id]),
-        };
-      }
-      s = after;
-      return {
-        ...step,
-        run: () => {
-          const g = latestGame.current;
-          if (canMove(g, m.src, m.to)) moveFrom(g, m.src, m.to);
-        },
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        setResult(null);
-        setGame(deal);
-        setSelection(null);
-        setLastMoved([]);
-      },
-      teardown: () => {
-        setGame(saved.game);
-        setSelection(saved.selection);
-        setLastMoved(saved.lastMoved);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Move all 52 cards to the four home piles, each one suit from Ace to King. Every card is face up, so you can plan ahead.',
-          textAr: 'انقل الأوراق الـ52 إلى أكوام المؤسسة الأربع، كل كومة من نوع واحد من الآس حتى الملك. كل الأوراق مكشوفة، فخطّط مسبقاً.',
-          focus: () => registry.union(SUIT_ORDER.map((_, f) => `found${f}`)),
-          readMs: 4200,
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Keep free cells empty when you can: empty cells and columns let you move longer runs at once, shown as Max run. Good luck!',
-          textAr: 'أبقِ الخلايا الحرة فارغة قدر الإمكان: الخلايا والأعمدة الفارغة تتيح نقل مجموعات أطول، كما يظهر في أقصى نقل. بالتوفيق!',
-        },
-      ],
-    };
-  }, [lastMoved, moveFrom, registry, result, selection]);
-
   return (
     <ArcadeShell
       game="freecell"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -675,7 +544,6 @@ export default function FreeCellScreen() {
           onCellPress={onCellPress}
           onFoundationPress={onFoundationPress}
           drag={drag}
-          registry={registry}
         />
       )}
     </ArcadeShell>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -7,6 +7,7 @@ import { usePlayer } from '../context/PlayerContext';
 import { resolveTheme } from '../data/shopCatalog';
 import type { AnyGameId } from '../games/registry';
 import { TutorialModal, useTutorial } from './TutorialModal';
+import { HowToVideoModal } from './HowToVideo';
 import { COLORS, RADIUS, SHADOWS } from '../theme';
 
 interface GameHeaderProps {
@@ -17,8 +18,6 @@ interface GameHeaderProps {
   rightSlot?: React.ReactNode;
   /** Shows the "?" how-to-play button (and the first-time tutorial) for this game. */
   tutorialGame?: AnyGameId;
-  /** Shows the "watch a demo" button. */
-  onDemo?: () => void;
 }
 
 export function GameHeader({
@@ -28,7 +27,6 @@ export function GameHeader({
   onBack,
   rightSlot,
   tutorialGame,
-  onDemo,
   darkText = false,
   showHints = true,
 }: GameHeaderProps & { darkText?: boolean; showHints?: boolean }) {
@@ -40,6 +38,7 @@ export function GameHeader({
   const headerTheme = resolveTheme(state.equippedThemeId, darkText);
 
   const tutorial = useTutorial(tutorialGame);
+  const [videoOpen, setVideoOpen] = useState(false);
 
   const handleBack = () => {
     triggerHaptic('light');
@@ -85,14 +84,14 @@ export function GameHeader({
           </View>
         )}
         {rightSlot}
-        {onDemo && (
+        {tutorialGame && (
           <Pressable
             onPress={() => {
               triggerHaptic('light');
-              onDemo();
+              setVideoOpen(true);
             }}
             accessibilityRole="button"
-            accessibilityLabel={isRTL ? 'شاهد عرضاً توضيحياً' : 'Watch a demo'}
+            accessibilityLabel={isRTL ? 'فيديو طريقة اللعب' : 'How to play video'}
             hitSlop={6}
             style={({ pressed }) => [
               styles.newBtn,
@@ -146,6 +145,16 @@ export function GameHeader({
           visible={tutorial.visible}
           firstRun={tutorial.firstRun}
           onClose={tutorial.close}
+          onWatchVideo={() => setVideoOpen(true)}
+        />
+      )}
+      {tutorialGame && (
+        <HowToVideoModal
+          game={tutorialGame}
+          title={title}
+          accent={accentColor}
+          visible={videoOpen}
+          onClose={() => setVideoOpen(false)}
         />
       )}
     </View>

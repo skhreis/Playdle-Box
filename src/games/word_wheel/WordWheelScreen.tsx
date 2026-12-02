@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   Animated,
   GestureResponderEvent,
@@ -26,10 +26,7 @@ import { usePlayer } from '../../context/PlayerContext';
 import type { ArcadeSkin } from '../../data/extraSkins';
 import { RADIUS, SHADOWS } from '../../theme';
 import { useLatest, useStableCallback } from '../words/useLatest';
-import { DemoScript, useViewRegistry, ViewRegistry } from '../../components/GameDemo';
-import type { ViewHandle } from '../../components/CardDrag';
 import { BaseLength, createWheelRound, shuffleLetters, WheelRound } from './engine';
-import { planWordWheelDemo, wordWheelDemoDeal } from './demo';
 
 type SubmitOutcome = 'found' | 'duplicate' | 'short' | 'unknown';
 type SubmitFn = (word: string, celebrate: (label: string) => void) => SubmitOutcome;
@@ -175,11 +172,6 @@ class WheelDrag {
     this.setPath([]);
   }
 
-  /** Demo: tap one wheel letter, as a player's tap would. */
-  demoTap(i: number) {
-    if (!this.path.includes(i)) this.setPath([...this.path, i]);
-  }
-
   private hit(x: number, y: number): number | 'hub' | null {
     const { centers, letterSize, size, hubRadius } = this.geom;
     for (let i = 0; i < centers.length; i++) {
@@ -250,7 +242,6 @@ const WheelLetter = memo(function WheelLetter({
   size,
   selected,
   skin,
-  register,
 }: {
   letter: string;
   x: number;
@@ -258,7 +249,6 @@ const WheelLetter = memo(function WheelLetter({
   size: number;
   selected: boolean;
   skin: ArcadeSkin;
-  register: (el: ViewHandle | null) => void;
 }) {
   const [pop] = useState(() => new Animated.Value(1));
   useEffect(() => {
@@ -272,8 +262,6 @@ const WheelLetter = memo(function WheelLetter({
   }, [pop, selected]);
   return (
     <Animated.View
-      ref={register}
-      collapsable={false}
       pointerEvents="none"
       style={[
         styles.wheelLetter,
@@ -339,7 +327,6 @@ const Slot = memo(function Slot({
   gap,
   found,
   skin,
-  register,
 }: {
   word: string;
   x: number;
@@ -348,7 +335,6 @@ const Slot = memo(function Slot({
   gap: number;
   found: boolean;
   skin: ArcadeSkin;
-  register: (el: ViewHandle | null) => void;
 }) {
   const [reveal] = useState(() => new Animated.Value(found ? 1 : 0));
   useEffect(() => {
@@ -360,12 +346,7 @@ const Slot = memo(function Slot({
   }, [found, reveal]);
   const fontSize = Math.max(7, Math.floor(box * 0.6));
   return (
-    <View
-      ref={register}
-      collapsable={false}
-      pointerEvents="none"
-      style={[styles.slotWord, { left: x, top: y, gap }]}
-    >
+    <View pointerEvents="none" style={[styles.slotWord, { left: x, top: y, gap }]}>
       {word.split('').map((ch, i) => (
         <View
           key={i}
@@ -476,7 +457,6 @@ interface BoardProps {
   onSubmit: SubmitFn;
   drag: WheelDrag;
   messages: Record<Exclude<SubmitOutcome, 'found'>, string>;
-  registry: ViewRegistry;
 }
 
 const WheelBoard = memo(function WheelBoard({
@@ -492,7 +472,6 @@ const WheelBoard = memo(function WheelBoard({
   onSubmit,
   drag,
   messages,
-  registry,
 }: BoardProps) {
   const side = width > height * 1.15;
   const previewH = 44;
@@ -574,8 +553,6 @@ const WheelBoard = memo(function WheelBoard({
     <View style={{ width, height }}>
       {/* Target slots */}
       <View
-        ref={registry.tag('slots')}
-        collapsable={false}
         style={[
           styles.slotsPanel,
           {
@@ -597,7 +574,6 @@ const WheelBoard = memo(function WheelBoard({
               gap={layout.gap}
               found={foundSet.has(s.word)}
               skin={skin}
-              register={registry.tag(`slot:${s.word}`)}
             />
           ))}
         </View>
@@ -633,7 +609,7 @@ const WheelBoard = memo(function WheelBoard({
           ) : null}
         </Animated.View>
 
-        <View ref={registry.tag('wheel')} collapsable={false} style={{ width: diameter, height: diameter }}>
+        <View style={{ width: diameter, height: diameter }}>
           <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
             <Circle cx={c} cy={c} r={c - 2} fill={skin.surface} stroke={skin.border} strokeWidth={2} />
             {path.slice(1).map((idx, k) => {
@@ -694,7 +670,6 @@ const WheelBoard = memo(function WheelBoard({
                 size={geom.letterSize}
                 selected={path.includes(i)}
                 skin={skin}
-                register={registry.tag(`letter:${i}`)}
               />
             ))}
           </Animated.View>
@@ -735,11 +710,8 @@ export default function WordWheelScreen() {
   const [found, setFound] = useState<string[]>([]);
   const [roundKey, setRoundKey] = useState(0);
   const [result, setResult] = useState<ArcadeResult | null>(null);
-  const [demoActive, setDemoActive] = useState(false);
-  const seconds = useGameTimer(result === null && !demoActive, roundKey);
+  const seconds = useGameTimer(result === null, roundKey);
   const roundRef = useLatest(roundKey);
-  const latestRound = useLatest(round);
-  const registry = useViewRegistry();
 
   const startRound = (len: BaseLength) => {
     drag.clear();
@@ -802,95 +774,9 @@ export default function WordWheelScreen() {
     return 'found';
   });
 
-  // "Watch a demo": a fixed wheel whose first words are spelled by themselves.
-  const buildDemo = useCallback((): DemoScript | null => {
-    const deal = wordWheelDemoDeal();
-    const plan = planWordWheelDemo(deal);
-    if (plan.length === 0) return null;
-    const saved = { round, letters, found, result };
-    const TAP_MS = 300;
-    const onDeal = () => latestRound.current === deal;
-
-    const moveSteps = plan.map((m, i) => {
-      const spelled = m.word.split('').join(', ');
-      const spelledAr = m.word.split('').join('، ');
-      const full = m.word.length === deal.base.length;
-      return {
-        titleEn: full ? 'Use every letter' : 'Spell a word',
-        titleAr: full ? 'استخدم كل الأحرف' : 'كوّن كلمة',
-        textEn: full
-          ? `${m.word} uses all ${m.word.length} letters. Find the wheel word early: many shorter words hide inside it.`
-          : `Tap ${spelled}, then Enter. ${m.word} drops into its slot. Any word of 3 letters or more counts.`,
-        textAr: full
-          ? `${m.word} تستخدم الأحرف الـ${m.word.length} كلها. اعثر على كلمة العجلة مبكراً، ففيها كلمات أقصر كثيرة.`
-          : `المس ${spelledAr} ثم إدخال. تنزل ${m.word} في خانتها. كل كلمة من 3 أحرف أو أكثر تُحتسب.`,
-        focus: () =>
-          i === 0
-            ? registry.union([...m.path.map((k) => `letter:${k}`), 'enter'])
-            : registry.union([...m.path.map((k) => `letter:${k}`), `slot:${m.word}`]),
-        run: () => {
-          if (!onDeal()) return;
-          drag.clear();
-          m.path.forEach((k, n) => {
-            setTimeout(() => {
-              if (onDeal()) drag.demoTap(k);
-            }, n * TAP_MS);
-          });
-          setTimeout(() => {
-            if (onDeal()) drag.submitNow();
-          }, m.path.length * TAP_MS + 250);
-        },
-        afterMs: m.path.length * TAP_MS + 1500,
-      };
-    });
-
-    return {
-      setup: () => {
-        setDemoActive(true);
-        drag.clear();
-        setRound(deal);
-        setLetters(deal.letters);
-        setFound([]);
-        setResult(null);
-      },
-      teardown: () => {
-        drag.clear();
-        setRound(saved.round);
-        setLetters(saved.letters);
-        setFound(saved.found);
-        setResult(saved.result);
-        setDemoActive(false);
-      },
-      steps: [
-        {
-          titleEn: 'The goal',
-          titleAr: 'الهدف',
-          textEn: 'Each row of boxes is a hidden word made from the wheel. Fill every box to win.',
-          textAr: 'كل صف من المربعات كلمة مخفية من أحرف العجلة. املأ كل المربعات لتفوز.',
-          focus: () => registry.rect('slots'),
-        },
-        ...moveSteps,
-        {
-          titleEn: 'Stuck? Shuffle',
-          titleAr: 'علقت؟ اخلط',
-          textEn: 'Shuffle moves the letters around the wheel, so new words jump out at you.',
-          textAr: 'زر خلط يحرّك الأحرف حول العجلة، فتظهر لك كلمات جديدة.',
-          focus: () => registry.rect('shuffle'),
-        },
-        {
-          titleEn: 'Your turn',
-          titleAr: 'دورك الآن',
-          textEn: 'Start with 3-letter words, then grow them one letter at a time. Swiping across letters works too.',
-          textAr: 'ابدأ بكلمات من 3 أحرف، ثم كبّرها حرفاً بعد حرف. ويمكنك أيضاً السحب فوق الأحرف.',
-        },
-      ],
-    };
-  }, [drag, found, latestRound, letters, registry, result, round]);
-
   return (
     <ArcadeShell
       game="word_wheel"
-      demo={buildDemo}
       roundKey={roundKey}
       onNewGame={newGame}
       result={result}
@@ -908,21 +794,19 @@ export default function WordWheelScreen() {
       controls={
         <>
           <View style={styles.buttonRow}>
-            <View ref={registry.tag('shuffle')} collapsable={false} style={styles.buttonCell}>
-              <ArcadeButton
-                skin={skin}
-                icon="shuffle"
-                label={L('Shuffle', 'خلط')}
-                variant="secondary"
-                disabled={result !== null}
-                onPress={() => {
-                  setLetters((ls) => shuffleLetters(ls));
-                  drag.clear();
-                  setShuffleKey((k) => k + 1);
-                  triggerHaptic('light');
-                }}
-              />
-            </View>
+            <ArcadeButton
+              skin={skin}
+              icon="shuffle"
+              label={L('Shuffle', 'خلط')}
+              variant="secondary"
+              disabled={result !== null}
+              onPress={() => {
+                setLetters((ls) => shuffleLetters(ls));
+                drag.clear();
+                setShuffleKey((k) => k + 1);
+                triggerHaptic('light');
+              }}
+            />
             <ArcadeButton
               skin={skin}
               icon="backspace-outline"
@@ -931,15 +815,13 @@ export default function WordWheelScreen() {
               disabled={result !== null}
               onPress={() => drag.clear()}
             />
-            <View ref={registry.tag('enter')} collapsable={false} style={styles.buttonCell}>
-              <ArcadeButton
-                skin={skin}
-                icon="return-down-forward"
-                label={L('Enter', 'إدخال')}
-                disabled={result !== null}
-                onPress={() => drag.submitNow()}
-              />
-            </View>
+            <ArcadeButton
+              skin={skin}
+              icon="return-down-forward"
+              label={L('Enter', 'إدخال')}
+              disabled={result !== null}
+              onPress={() => drag.submitNow()}
+            />
           </View>
           <View style={styles.buttonRow}>
             {([6, 7] as BaseLength[]).map((n) => (
@@ -974,7 +856,6 @@ export default function WordWheelScreen() {
           onSubmit={onSubmit}
           drag={drag}
           messages={messages}
-          registry={registry}
         />
       )}
     </ArcadeShell>
@@ -983,7 +864,6 @@ export default function WordWheelScreen() {
 
 const styles = StyleSheet.create({
   buttonRow: { flexDirection: 'row', gap: 6 },
-  buttonCell: { flexGrow: 1 },
   slotsPanel: { borderRadius: RADIUS.md, borderWidth: 1, overflow: 'hidden' },
   slotWord: { position: 'absolute', flexDirection: 'row' },
   slotBox: { borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
