@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { GameBackground } from '../../components/GameBackground';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useLanguage } from '../../context/LanguageContext';
@@ -150,7 +151,7 @@ export default function CrosswordScreen() {
   const router = useRouter();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
-  const { t, isRTL, language } = useLanguage();
+  const { t, isRTL } = useLanguage();
   const {
     crosswordSkin,
     recordGameStart,
@@ -167,7 +168,7 @@ export default function CrosswordScreen() {
   const [checkedWrong, setCheckedWrong] = useState<Set<string>>(() => new Set());
   const [selectedCell, setSelectedCell] = useState<{ r: number; c: number }>(() => {
     const first = puzzle.words[0];
-    return { r: first.row, c: first.col };
+    return first ? { r: first.row, c: first.col } : { r: 0, c: 0 };
   });
   const [direction, setDirection] = useState<Direction>(() => puzzle.words[0]?.direction ?? 'across');
   const [seconds, setSeconds] = useState(0);
@@ -200,8 +201,8 @@ export default function CrosswordScreen() {
     setEntries({});
     setCheckedWrong(new Set());
     const first = next.words[0];
-    setSelectedCell({ r: first.row, c: first.col });
-    setDirection(first.direction);
+    setSelectedCell(first ? { r: first.row, c: first.col } : { r: 0, c: 0 });
+    setDirection(first?.direction ?? 'across');
     setSeconds(0);
     setWon(false);
     setFlashMap({});
@@ -259,10 +260,7 @@ export default function CrosswordScreen() {
       triggerHaptic('success');
       setDopamine({
         id: nonce,
-        label:
-          language === 'ar'
-            ? `${newlySolved[0].word} ✓ رائع!`
-            : `${newlySolved[0].word} ✓ Nice!`,
+        label: `${newlySolved[0].word} ✓ ${t('crosswordWordNice')}`,
         color: '#10B981',
       });
     }
@@ -349,6 +347,7 @@ export default function CrosswordScreen() {
   };
 
   const cycleWord = (delta: number) => {
+    if (!activeWord || puzzle.words.length === 0) return;
     const idx = puzzle.words.findIndex((w) => w.id === activeWord.id);
     const nextIdx = (idx + delta + puzzle.words.length) % puzzle.words.length;
     const nextWord = puzzle.words[nextIdx];
@@ -657,8 +656,10 @@ export default function CrosswordScreen() {
       style={[styles.safe, { backgroundColor: crosswordSkin.screenBg }]}
       edges={['top', 'bottom', 'left', 'right']}
     >
+      <GameBackground game="crossword" accent={crosswordSkin.accent} detail={crosswordSkin.blackSquare} baseColor={crosswordSkin.screenBg} />
       <GameHeader
         title={t('crossword')}
+        tutorialGame="crossword"
         accentColor={crosswordSkin.accent}
         darkText={isDarkSkin}
         onNewGame={() => startNew(size)}
@@ -764,7 +765,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     ...SHADOWS.soft,
   },
-  sizePillActive: { backgroundColor: COLORS.games.crossword.primary },
   sizeText: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary },
   sizeTextActive: { color: '#FFFFFF', fontWeight: '800' },
 
@@ -796,9 +796,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  inWordCell: { backgroundColor: '#FEF3C7' },
-  selectedCell: { backgroundColor: '#F59E0B' },
-  wrongCell: { backgroundColor: '#FEE2E2' },
   cellNum: {
     position: 'absolute',
     top: 1,

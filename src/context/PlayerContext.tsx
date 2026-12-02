@@ -1,9 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
-import { Platform } from 'react-native';
+import { Platform, useColorScheme } from 'react-native';
 import { TranslationKey } from '../i18n/translations';
 import {
+  Appearance,
   AppThemeId,
   AppThemePalette,
   CrosswordSkin,
@@ -13,17 +14,19 @@ import {
   getHeartsSkin,
   getSolitaireSkin,
   getSudokuSkin,
-  getThemeById,
   HeartsSkin,
+  resolveTheme,
   SHOP_AD_DAILY_REWARDS,
   SolitaireSkin,
   SudokuSkin,
 } from '../data/shopCatalog';
 
+import { ALL_GAME_IDS, AnyGameId } from '../games/registry';
+
 const STORAGE_KEY = 'playbox_player_state_v1';
 export const HINT_AD_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour between hint ad watches
 
-export type GameId = 'solitaire' | 'sudoku' | 'crossword' | 'hearts';
+export type GameId = AnyGameId;
 
 export interface GameStats {
   played: number;
@@ -49,6 +52,8 @@ export interface PlayerState {
   lastActiveDate: string | null;
   dailyBonusClaimedDate: string | null;
   hapticsEnabled: boolean;
+  /** Light / dark mode: follow the phone, or force one. */
+  appearance: Appearance;
   questsDate: string;
   quests: DailyQuest[];
   stats: Record<GameId, GameStats>;
@@ -109,14 +114,14 @@ function createDailyQuests(): DailyQuest[] {
   ];
 }
 
+function createEmptyStats(): Record<GameId, GameStats> {
+  return Object.fromEntries(
+    ALL_GAME_IDS.map((id) => [id, { played: 0, won: 0, bestTimeSec: null, bestScore: null }])
+  ) as Record<GameId, GameStats>;
+}
+
 function createInitialPlayerState(): PlayerState {
   const today = getTodayKey();
-  const emptyStat = (): GameStats => ({
-    played: 0,
-    won: 0,
-    bestTimeSec: null,
-    bestScore: null,
-  });
   return {
     coins: 120,
     xp: 0,
@@ -125,14 +130,10 @@ function createInitialPlayerState(): PlayerState {
     lastActiveDate: today,
     dailyBonusClaimedDate: null,
     hapticsEnabled: true,
+    appearance: 'system',
     questsDate: today,
     quests: createDailyQuests(),
-    stats: {
-      solitaire: emptyStat(),
-      sudoku: emptyStat(),
-      crossword: emptyStat(),
-      hearts: emptyStat(),
-    },
+    stats: createEmptyStats(),
     ownedIds: [...DEFAULT_OWNED_IDS],
     equippedThemeId: 'bright_casual',
     equippedSkins: { ...DEFAULT_EQUIPPED_SKINS },
@@ -150,7 +151,10 @@ interface PlayerContextValue {
   xpInLevel: number;
   xpForNextLevel: number;
   canClaimDailyBonus: boolean;
+  /** The theme to draw with (already in its dark form when dark mode is on). */
   activeTheme: AppThemePalette;
+  isDarkMode: boolean;
+  setAppearance: (appearance: Appearance) => void;
   solitaireSkin: SolitaireSkin;
   sudokuSkin: SudokuSkin;
   crosswordSkin: CrosswordSkin;
@@ -210,6 +214,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             hints: refreshedHints,
             dailyHintDate: today,
             lastHintAdAt: parsed.lastHintAdAt ?? null,
+            // Saves from before a game existed have no stats entry for it
+            stats: { ...createEmptyStats(), ...(parsed.stats ?? {}) },
             ownedIds: Array.from(new Set([...DEFAULT_OWNED_IDS, ...(parsed.ownedIds ?? [])])),
             equippedSkins: {
               ...DEFAULT_EQUIPPED_SKINS,
@@ -429,6 +435,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
+  const setAppearance = useCallback((appearance: Appearance) => {
+    setState((prev) => ({ ...prev, appearance }));
+  }, []);
+
   const toggleHaptics = useCallback(() => {
     setState((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }));
   }, []);
@@ -464,9 +474,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const xpInLevel = state.xp % xpForNextLevel;
   const canClaimDailyBonus = state.dailyBonusClaimedDate !== getTodayKey();
 
+  const systemScheme = useColorScheme();
+  const isDarkMode =
+    state.appearance === 'dark' || (state.appearance === 'system' && systemScheme === 'dark');
   const activeTheme = useMemo(
-    () => getThemeById(state.equippedThemeId),
-    [state.equippedThemeId]
+    () => resolveTheme(state.equippedThemeId, isDarkMode),
+    [state.equippedThemeId, isDarkMode]
   );
   const solitaireSkin = useMemo(
     () => getSolitaireSkin(state.equippedSkins.solitaire),
@@ -494,6 +507,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         xpForNextLevel,
         canClaimDailyBonus,
         activeTheme,
+        isDarkMode,
+        setAppearance,
         solitaireSkin,
         sudokuSkin,
         crosswordSkin,

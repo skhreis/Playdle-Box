@@ -93,6 +93,19 @@ function countSolutions(board: number[], limit = 2): number {
 }
 
 export function generateSudoku(difficulty: SudokuDifficulty): SudokuPuzzle {
+  // A random removal order sometimes gets stuck above the clue target (common
+  // for expert): try a few boards and keep the one with the fewest clues.
+  let best = generateOnce(difficulty);
+  for (let attempt = 1; attempt < 4; attempt++) {
+    const clues = best.puzzle.filter(Boolean).length;
+    if (clues <= TARGET_CLUES[difficulty]) break;
+    const next = generateOnce(difficulty);
+    if (next.puzzle.filter(Boolean).length < clues) best = next;
+  }
+  return best;
+}
+
+function generateOnce(difficulty: SudokuDifficulty): SudokuPuzzle {
   const solution = new Array<number>(81).fill(0);
   fillBoard(solution);
 

@@ -1,9 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useLanguage } from '../context/LanguageContext';
 import { usePlayer } from '../context/PlayerContext';
+import { resolveTheme } from '../data/shopCatalog';
+import type { AnyGameId } from '../games/registry';
+import { TutorialModal, useTutorial } from './TutorialModal';
+import { HowToVideoModal } from './HowToVideo';
 import { COLORS, RADIUS, SHADOWS } from '../theme';
 
 interface GameHeaderProps {
@@ -12,6 +16,8 @@ interface GameHeaderProps {
   onNewGame?: () => void;
   onBack?: () => void;
   rightSlot?: React.ReactNode;
+  /** Shows the "?" how-to-play button (and the first-time tutorial) for this game. */
+  tutorialGame?: AnyGameId;
 }
 
 export function GameHeader({
@@ -20,12 +26,19 @@ export function GameHeader({
   onNewGame,
   onBack,
   rightSlot,
+  tutorialGame,
   darkText = false,
   showHints = true,
 }: GameHeaderProps & { darkText?: boolean; showHints?: boolean }) {
   const router = useRouter();
   const { isRTL } = useLanguage();
-  const { state, activeTheme, triggerHaptic } = usePlayer();
+  const { state, triggerHaptic } = usePlayer();
+  // Match the screen behind the header (a game's own light or dark table),
+  // not the app-wide mode, so buttons and title always stay readable.
+  const headerTheme = resolveTheme(state.equippedThemeId, darkText);
+
+  const tutorial = useTutorial(tutorialGame);
+  const [videoOpen, setVideoOpen] = useState(false);
 
   const handleBack = () => {
     triggerHaptic('light');
@@ -36,8 +49,8 @@ export function GameHeader({
     }
   };
 
-  const titleColor = darkText ? '#FFFFFF' : activeTheme.text;
-  const surfaceBg = activeTheme.surface;
+  const titleColor = darkText ? '#FFFFFF' : headerTheme.text;
+  const surfaceBg = headerTheme.surface;
 
   return (
     <View style={[styles.container, isRTL && styles.rowReverse]}>
@@ -53,7 +66,7 @@ export function GameHeader({
         <Ionicons
           name={isRTL ? 'chevron-forward' : 'chevron-back'}
           size={22}
-          color={activeTheme.text}
+          color={headerTheme.text}
         />
       </Pressable>
 
@@ -67,10 +80,46 @@ export function GameHeader({
         {showHints && (
           <View style={[styles.pill, { backgroundColor: surfaceBg }]}>
             <Ionicons name="bulb" size={14} color={COLORS.gold} />
-            <Text style={[styles.pillText, { color: activeTheme.text }]}>{state.hints}</Text>
+            <Text style={[styles.pillText, { color: headerTheme.text }]}>{state.hints}</Text>
           </View>
         )}
         {rightSlot}
+        {tutorialGame && (
+          <Pressable
+            onPress={() => {
+              triggerHaptic('light');
+              setVideoOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={isRTL ? 'فيديو طريقة اللعب' : 'How to play video'}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.newBtn,
+              { backgroundColor: surfaceBg },
+              pressed && { opacity: 0.7 },
+            ]}
+          >
+            <Ionicons name="play" size={17} color={accentColor} />
+          </Pressable>
+        )}
+        {tutorialGame && (
+          <Pressable
+            onPress={() => {
+              triggerHaptic('light');
+              tutorial.open();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={isRTL ? 'طريقة اللعب' : 'How to play'}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.newBtn,
+              { backgroundColor: surfaceBg },
+              pressed && { opacity: 0.7 },
+            ]}
+          >
+            <Ionicons name="help" size={20} color={accentColor} />
+          </Pressable>
+        )}
         {onNewGame && (
           <Pressable
             onPress={() => {
@@ -87,6 +136,27 @@ export function GameHeader({
           </Pressable>
         )}
       </View>
+
+      {tutorialGame && (
+        <TutorialModal
+          game={tutorialGame}
+          title={title}
+          accent={accentColor}
+          visible={tutorial.visible}
+          firstRun={tutorial.firstRun}
+          onClose={tutorial.close}
+          onWatchVideo={() => setVideoOpen(true)}
+        />
+      )}
+      {tutorialGame && (
+        <HowToVideoModal
+          game={tutorialGame}
+          title={title}
+          accent={accentColor}
+          visible={videoOpen}
+          onClose={() => setVideoOpen(false)}
+        />
+      )}
     </View>
   );
 }

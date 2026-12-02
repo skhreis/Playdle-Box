@@ -16,7 +16,6 @@ export const AD_PACING_RULES = {
   HONEYMOON_MS: 90_000,
   INTERSTITIAL_COOLDOWN_MS: 180_000,
   POST_REWARDED_GRACE_MS: 90_000,
-  REWARDED_COOLDOWN_MS: 45_000,
   GAMES_BETWEEN_INTERSTITIALS: 2,
 };
 
@@ -96,15 +95,8 @@ export function canShowRewarded(
     return { allowed: false, reason: 'session_cap_reached' };
   }
 
-  if (
-    state.lastRewardedAt !== null &&
-    now - state.lastRewardedAt < AD_PACING_RULES.REWARDED_COOLDOWN_MS
-  ) {
-    // Allow rewarded ads smoothly in casual play even within short intervals if user explicitly taps,
-    // except if they already hit MAX_SESSION_REWARDED + 1.
-    if (state.rewardedShown >= AD_PACING_RULES.MAX_SESSION_REWARDED) {
-      return { allowed: false, reason: 'rewarded_cap_reached' };
-    }
+  if (state.rewardedShown >= AD_PACING_RULES.MAX_SESSION_REWARDED) {
+    return { allowed: false, reason: 'rewarded_cap_reached' };
   }
 
   return { allowed: true, reason: 'ok' };

@@ -20,6 +20,14 @@ import { AdPrivacyModal } from '../components/AdPrivacyModal';
 
 const CONSENT_STORAGE_KEY = 'playbox_ad_privacy_v1';
 
+/**
+ * The on-screen ad simulator is a development stand-in only (Expo Go, web, or
+ * a dev build without the AdMob module). Release builds never show it.
+ */
+function canUseSimulator(): boolean {
+  return __DEV__ && getNativeMobileAdsModule() === null;
+}
+
 interface AdContextValue {
   session: AdSessionState;
   isNativeMode: boolean;
@@ -250,6 +258,10 @@ export function AdProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
+      // Google Play: never show a stand-in for a real ad. On a native build with
+      // no ad loaded yet, simply skip this break.
+      if (!canUseSimulator()) return false;
+
       return new Promise<boolean>((resolve) => {
         setSimRequest({
           type: 'interstitial',
@@ -306,6 +318,9 @@ export function AdProvider({ children }: { children: React.ReactNode }) {
           });
         });
       }
+
+      // No real rewarded ad ready: report "not shown" so no reward is granted.
+      if (!canUseSimulator()) return false;
 
       return new Promise<boolean>((resolve) => {
         setSimRequest({
